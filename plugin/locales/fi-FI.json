@@ -151,6 +151,7 @@
  "The title block has too many cells.": "Nimiössä on liian monta solua.",
  "The title block is in use (sheets: {}), so its paper stays. For another paper, start from a copy.": "Nimiö on käytössä (arkkeja: {0}), joten sen paperi ei muutu. Jos haluat toisen paperin, aloita kopiosta.",
  "The values are saved.": "Arvot on tallennettu.",
+ "The viewports would be too small. Choose fewer of them.": "Näkymäikkunoista tulisi liian pieniä. Valitse niitä vähemmän.",
  "These values have no cell any more:": "Näillä arvoilla ei ole enää solua:",
  "This logo has effects that lines cannot show. It becomes a picture.": "Tässä logossa on tehosteita, joita ei voi esittää viivoilla. Siitä tehdään kuva.",
  "This name cannot be used. Use letters, digits, spaces, - and _.": "Tätä nimeä ei voi käyttää. Käytä kirjaimia, numeroita, välilyöntejä sekä merkkejä - ja _.",

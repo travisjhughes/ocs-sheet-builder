@@ -151,6 +151,7 @@
  "The title block has too many cells.": "表題欄のセルが多すぎます。",
  "The title block is in use (sheets: {}), so its paper stays. For another paper, start from a copy.": "表題欄は使用中のため (シート: {0})、用紙は変わりません。別の用紙を使用するには、コピーから開始してください。",
  "The values are saved.": "値を保存しました。",
+ "The viewports would be too small. Choose fewer of them.": "ビューポートが小さくなりすぎます。数を減らしてください。",
  "These values have no cell any more:": "次の値にはセルがなくなりました:",
  "This logo has effects that lines cannot show. It becomes a picture.": "このロゴには線で表現できない効果があるため、画像に変換されます。",
  "This name cannot be used. Use letters, digits, spaces, - and _.": "この名前は使用できません。文字、数字、スペース、-、_ を使用してください。",

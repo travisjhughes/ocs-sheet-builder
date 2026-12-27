@@ -151,6 +151,7 @@
  "The title block has too many cells.": "Антетката има твърде много клетки.",
  "The title block is in use (sheets: {}), so its paper stays. For another paper, start from a copy.": "Антетката се използва (листове: {0}), затова хартията ѝ не се променя. За друга хартия започнете от копие.",
  "The values are saved.": "Стойностите са запазени.",
+ "The viewports would be too small. Choose fewer of them.": "Видовите екрани ще са твърде малки. Изберете по-малко.",
  "These values have no cell any more:": "Тези стойности вече нямат клетка:",
  "This logo has effects that lines cannot show. It becomes a picture.": "Това лого има ефекти, които не могат да се покажат с линии. То ще стане картинка.",
  "This name cannot be used. Use letters, digits, spaces, - and _.": "Това име не може да се използва. Използвайте букви, цифри, интервали, - и _.",

@@ -151,6 +151,7 @@
  "The title block has too many cells.": "В основной надписи слишком много ячеек.",
  "The title block is in use (sheets: {}), so its paper stays. For another paper, start from a copy.": "Основная надпись используется (листы: {0}), поэтому её формат не меняется. Для другого формата начните с копии.",
  "The values are saved.": "Значения сохранены.",
+ "The viewports would be too small. Choose fewer of them.": "Видовые экраны будут слишком малы. Выберите меньше.",
  "These values have no cell any more:": "Для этих значений больше нет ячеек:",
  "This logo has effects that lines cannot show. It becomes a picture.": "В этом логотипе есть эффекты, которые нельзя передать линиями. Он станет изображением.",
  "This name cannot be used. Use letters, digits, spaces, - and _.": "Это имя нельзя использовать. Используйте буквы, цифры, пробелы, - и _.",

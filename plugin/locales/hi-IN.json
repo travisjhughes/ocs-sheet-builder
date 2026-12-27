@@ -151,6 +151,7 @@
  "The title block has too many cells.": "शीर्षक ब्लॉक में बहुत ज़्यादा सेल हैं।",
  "The title block is in use (sheets: {}), so its paper stays. For another paper, start from a copy.": "शीर्षक ब्लॉक उपयोग में है (शीट: {0}), इसलिए इसका पेपर नहीं बदलेगा। दूसरे पेपर के लिए कॉपी से शुरू करें।",
  "The values are saved.": "मान सहेजे गए।",
+ "The viewports would be too small. Choose fewer of them.": "व्यूपोर्ट बहुत छोटे हो जाएँगे। कम व्यूपोर्ट चुनें।",
  "These values have no cell any more:": "इन मानों के लिए अब कोई सेल नहीं है:",
  "This logo has effects that lines cannot show. It becomes a picture.": "इस लोगो में ऐसे प्रभाव हैं जिन्हें रेखाओं से नहीं दिखाया जा सकता। इसे छवि में बदला जाएगा।",
  "This name cannot be used. Use letters, digits, spaces, - and _.": "इस नाम का उपयोग नहीं हो सकता। अक्षर, अंक, स्पेस, - और _ का उपयोग करें।",

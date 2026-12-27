@@ -151,6 +151,7 @@
  "The title block has too many cells.": "Antette çok fazla hücre var.",
  "The title block is in use (sheets: {}), so its paper stays. For another paper, start from a copy.": "Antet kullanımda (paftalar: {0}), bu nedenle kâğıdı değişmez. Başka bir kâğıt için bir kopyadan başlayın.",
  "The values are saved.": "Değerler kaydedildi.",
+ "The viewports would be too small. Choose fewer of them.": "Görünüm pencereleri çok küçük olur. Daha az seçin.",
  "These values have no cell any more:": "Bu değerlerin artık hücresi yok:",
  "This logo has effects that lines cannot show. It becomes a picture.": "Bu logoda çizgilerle gösterilemeyen efektler var. Logo resme dönüştürülür.",
  "This name cannot be used. Use letters, digits, spaces, - and _.": "Bu ad kullanılamaz. Harf, rakam, boşluk, - ve _ kullanın.",

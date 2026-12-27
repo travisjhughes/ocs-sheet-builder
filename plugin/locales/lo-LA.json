@@ -151,6 +151,7 @@
  "The title block has too many cells.": "ບລັອກຫົວເລື່ອງມີຫ້ອງຫຼາຍເກີນໄປ.",
  "The title block is in use (sheets: {}), so its paper stays. For another paper, start from a copy.": "ບລັອກຫົວເລື່ອງນີ້ກຳລັງຖືກໃຊ້ (ແຜ່ນ: {0}) ສະນັ້ນຈຶ່ງປ່ຽນເຈ້ຍບໍ່ໄດ້. ຖ້າຕ້ອງການເຈ້ຍອື່ນ ໃຫ້ເລີ່ມຈາກສຳເນົາ.",
  "The values are saved.": "ບັນທຶກຄ່າແລ້ວ.",
+ "The viewports would be too small. Choose fewer of them.": "ວິວພອດຈະນ້ອຍເກີນໄປ. ເລືອກໃຫ້ໜ້ອຍລົງ.",
  "These values have no cell any more:": "ຄ່າເຫຼົ່ານີ້ບໍ່ມີຫ້ອງອີກແລ້ວ:",
  "This logo has effects that lines cannot show. It becomes a picture.": "ໂລໂກ້ນີ້ມີເອັບເຟັກທີ່ເສັ້ນສະແດງບໍ່ໄດ້. ມັນຈະກາຍເປັນຮູບພາບ.",
  "This name cannot be used. Use letters, digits, spaces, - and _.": "ໃຊ້ຊື່ນີ້ບໍ່ໄດ້. ໃຊ້ຕົວອັກສອນ, ຕົວເລກ, ຍະຫວ່າງ, - ແລະ _.",

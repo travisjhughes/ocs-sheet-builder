@@ -151,6 +151,7 @@
  "The title block has too many cells.": "标题栏的单元格过多。",
  "The title block is in use (sheets: {}), so its paper stays. For another paper, start from a copy.": "标题栏正在使用中（图纸: {0}），因此其纸张保持不变。要使用其他纸张，请从副本开始。",
  "The values are saved.": "值已保存。",
+ "The viewports would be too small. Choose fewer of them.": "视口会太小。请减少数量。",
  "These values have no cell any more:": "这些值已没有对应的单元格:",
  "This logo has effects that lines cannot show. It becomes a picture.": "此徽标含有线条无法表现的效果，将转换为图片。",
  "This name cannot be used. Use letters, digits, spaces, - and _.": "不能使用此名称。请使用字母、数字、空格、- 和 _。",

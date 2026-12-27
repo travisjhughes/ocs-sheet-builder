@@ -151,6 +151,7 @@
  "The title block has too many cells.": "Tabelka rysunkowa ma zbyt wiele komórek.",
  "The title block is in use (sheets: {}), so its paper stays. For another paper, start from a copy.": "Tabelka rysunkowa jest używana (arkusze: {0}), dlatego jej papier się nie zmienia. Aby użyć innego papieru, zacznij od kopii.",
  "The values are saved.": "Wartości zostały zapisane.",
+ "The viewports would be too small. Choose fewer of them.": "Rzutnie byłyby zbyt małe. Wybierz ich mniej.",
  "These values have no cell any more:": "Te wartości nie mają już komórki:",
  "This logo has effects that lines cannot show. It becomes a picture.": "To logo ma efekty, których nie można pokazać liniami. Stanie się obrazem.",
  "This name cannot be used. Use letters, digits, spaces, - and _.": "Tej nazwy nie można użyć. Użyj liter, cyfr, spacji, - i _.",

@@ -151,6 +151,7 @@
  "The title block has too many cells.": "A rajzpecsétben túl sok cella van.",
  "The title block is in use (sheets: {}), so its paper stays. For another paper, start from a copy.": "A rajzpecsét használatban van (lapok: {0}), ezért a papírja nem változik. Másik papírhoz induljon ki egy másolatból.",
  "The values are saved.": "Az értékek mentése megtörtént.",
+ "The viewports would be too small. Choose fewer of them.": "A nézetablakok túl kicsik lennének. Válasszon kevesebbet.",
  "These values have no cell any more:": "Ezeknek az értékeknek már nincs cellájuk:",
  "This logo has effects that lines cannot show. It becomes a picture.": "A logóban olyan hatások vannak, amelyek vonalakkal nem ábrázolhatók. Képként kerül a rajzba.",
  "This name cannot be used. Use letters, digits, spaces, - and _.": "Ez a név nem használható. Használjon betűket, számjegyeket, szóközt, - és _ jelet.",

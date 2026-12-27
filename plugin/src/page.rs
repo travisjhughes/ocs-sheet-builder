@@ -435,6 +435,8 @@ pub struct Template {
     pub scale: Option<String>,
 }
 
+/// The templates of the drawing. A scale that the drawing does not have any
+/// more is left out, as the program does not set it.
 pub fn templates(document: &Document) -> Vec<Template> {
     let own = document.named_objects_dictionary().and_then(|own| own.get("OCS_VIEW_TEMPLATES"));
     let Some(ObjectType::XRecord(own)) = own.and_then(|own| document.objects.get(&own)) else {
@@ -453,6 +455,9 @@ pub fn templates(document: &Document) -> Vec<Template> {
             (301, XRecordValue::String(scale), Some(own)) => own.scale = Some(scale.clone()),
             _ => {}
         }
+    }
+    for own in &mut found {
+        own.scale = own.scale.take().filter(|name| scale_named(document, name).is_some());
     }
     found
 }
@@ -590,6 +595,21 @@ pub fn scales(document: &Document) -> Vec<(String, f64)> {
         }
     }
     own
+}
+
+/// The paper units for one unit of the model at scale `name`, also one that is
+/// not in [`scales`] because it is of the other system.
+pub fn scale_named(document: &Document, name: &str) -> Option<f64> {
+    let is = |own: &str| own.eq_ignore_ascii_case(name);
+    let listed = scales(document).into_iter().find(|(own, _)| is(own));
+    listed.map(|(_, factor)| factor).or_else(|| {
+        document.objects.values().find_map(|object| match object {
+            ObjectType::Scale(own) if is_own(own) && is(&own.name) => {
+                Some(factor_of(document, own)).filter(|own| own.is_finite() && *own > 0.0)
+            }
+            _ => None,
+        })
+    })
 }
 
 /// Not a scale that an external reference brought.
@@ -819,14 +839,28 @@ mod tests {
             id(2),
             text(301, "1:100"),
             text(302, "x"),
+            text(300, "T3"),
+            text(301, "gone"),
         ]);
         let own = |name: &str, scale: Option<&str>| Template {
             name: name.to_string(),
             scale: scale.map(str::to_string),
         };
-        assert_eq!(templates(&document), [own("T1", None), own("T2", Some("1:100"))]);
+        assert_eq!(templates(&document), [own("T1", None), own("T2", Some("1:100")), own("T3", None)]);
         assert_eq!(templates(&with_templates(vec![id(1), text(300, "T1")])), []);
         assert_eq!(templates(&Document::new()), []);
+    }
+
+    #[test]
+    fn a_scale_of_the_other_system_is_found_by_its_name() {
+        let mut document = Document::new();
+        document.header.insertion_units = 1;
+        let own = bare("1:100", 1.0, 100.0);
+        document.objects.insert(own.handle, ObjectType::Scale(own));
+        assert!(!scales(&document).iter().any(|(name, _)| name == "1:100"));
+        assert_eq!(scale_named(&document, "1:100"), Some(0.01));
+        assert!((scale_named(&document, "1/4\" = 1'-0\"").unwrap() * 48.0 - 1.0).abs() < 1e-9);
+        assert_eq!(scale_named(&document, "gone"), None);
     }
 
     #[test]

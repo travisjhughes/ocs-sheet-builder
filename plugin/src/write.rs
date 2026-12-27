@@ -18,9 +18,9 @@ use crate::document::{Document, EntityType, Handle};
 use crate::drawing::{self, parts, scale_tags, TitleSheet};
 use crate::library;
 use crate::manage::ValuesRequest;
-use crate::page;
+use crate::page::{self, Present};
 use crate::paper::PaperUnits;
-use crate::place::{Origin, PlaceRequest};
+use crate::place::{Origin, PlaceRequest, ViewRequest};
 use crate::title_block::block::{self, same, same_block, Logo, LAYER};
 use crate::title_block::change::{add_revision, carry, change, replaced, Change, Values};
 use crate::title_block::layout::{layout, Layout};
@@ -122,10 +122,15 @@ impl Space {
     fn new([left, bottom, right, top]: [f64; 4], corner: (f64, f64), unit: f64) -> Self {
         let (w, h) = (right - left, top - bottom);
         let gap = 5.0_f64.min(w.min(h) * 0.1);
+        Self::exact([left + gap, bottom + gap, right - gap, top - gap], corner, unit)
+    }
+
+    /// The same without a gap.
+    fn exact([left, bottom, right, top]: [f64; 4], corner: (f64, f64), unit: f64) -> Self {
         let middle = |a: f64, b: f64| (a + b) / 2.0 * unit;
         Self {
             center: Vector3::new(corner.0 + middle(left, right), corner.1 + middle(bottom, top), 0.0),
-            size: ((w - 2.0 * gap) * unit, (h - 2.0 * gap) * unit),
+            size: ((right - left) * unit, (top - bottom) * unit),
         }
     }
 }
@@ -562,7 +567,7 @@ impl Writer<'_> {
             let (ours, _) = drawing::title_sheets(self.document());
             let ours: Vec<_> = ours.iter().map(|sheet| sheet.insert).collect();
             request.page
-                && request.fit
+                && (request.fit || request.views.is_some())
                 && page::is_untouched(self.document(), own, &ours)
         };
         if request.new || anew {
@@ -611,8 +616,8 @@ impl Writer<'_> {
             .collect();
         self.set_values(handle, &typed)?;
         let space = Space::new(new.free_mm(design), (x, y), unit);
-        if request.new {
-            self.first_view(space)?;
+        if let Some(views) = &request.views {
+            self.put_views(tab, views)?;
         } else if request.fit {
             let own = page::layout(self.document(), tab).ok_or_else(|| no_layout(tab))?;
             let windows = page::windows(self.document(), own);
@@ -630,14 +635,95 @@ impl Writer<'_> {
         Ok(())
     }
 
-    /// Makes the first viewport of a new layout, which is on the screen.
-    fn first_view(&mut self, space: Space) -> Result<()> {
-        let mut view = Viewport::new();
-        view.center = space.center;
-        (view.width, view.height) = space.size;
-        view.view_height = space.size.1;
-        let handle = self.add(EntityType::Viewport(Box::new(view)))?;
-        self.show_model(handle)
+    /// Makes the viewports of layout `tab`, which is on the screen. One that
+    /// the program made and nobody changed is the first of them.
+    fn put_views(&mut self, tab: &str, views: &[ViewRequest]) -> Result<()> {
+        let own = page::layout(self.document(), tab).ok_or_else(|| no_layout(tab))?;
+        let (corner, unit) = (page::paper_corner(own), page::units_in_mm(own));
+        let page_unit = page::page_unit(self.document(), own);
+        let mut first = match page::present(self.document(), own) {
+            Present::First(handle) => Some(handle),
+            Present::Nothing => None,
+            // They are those of the user.
+            Present::Kept => return Ok(()),
+        };
+        if views.is_empty() {
+            return self.remove(first.into_iter().collect());
+        }
+        // Asked once: each command makes the program copy the drawing again.
+        let model = self.extents();
+        let templates = page::templates(self.document());
+        let selected = self.host.selection();
+        for view in views {
+            let space = Space::exact(view.frame, corner, unit);
+            let mut own = match first.take() {
+                Some(handle) => self.viewport(handle)?,
+                None => Box::new(Viewport::new()),
+            };
+            own.center = space.center;
+            (own.width, own.height) = space.size;
+            own.view_height = own.height;
+            let handle = if own.common.handle.is_null() {
+                self.add(EntityType::Viewport(own))?
+            } else {
+                let handle = own.common.handle;
+                self.update(vec![EntityType::Viewport(own)])?;
+                handle
+            };
+            let template = view.template.as_ref();
+            let template = template.and_then(|name| templates.iter().find(|own| own.name == *name));
+            let wanted = template.and_then(|own| own.scale.as_ref()).or(view.scale.as_ref());
+            let (name, factor) = match (wanted, model) {
+                (Some(name), _) => {
+                    let factor = page::scale_named(self.document(), name);
+                    (Some(name.clone()), factor.ok_or_else(|| refused(name))?)
+                }
+                (None, Some((min, max))) => {
+                    let (w, h) = (max.0 - min.0, max.1 - min.1);
+                    let most = (space.size.0 / w.max(1e-9)).min(space.size.1 / h.max(1e-9));
+                    page::best_scale(self.document(), most / page_unit)
+                }
+                // With nothing to show yet the view stays free to move.
+                (None, None) => (Some("1:1".to_string()), page::paper_in_unit(self.document())),
+            };
+            // These commands take the selected viewport, and link the notes in
+            // it to the scale and its layers to the template.
+            self.host.set_selection(&[handle]).map_err(refused)?;
+            // The program makes the usual scales of a drawing without any when
+            // one is set inside a viewport. This is the only one so far.
+            let none = |own: &ObjectType| !matches!(own, ObjectType::Scale(_));
+            if self.document().objects.values().all(none) {
+                self.run("MSPACE".into())?;
+                let set = self.run("CANNOSCALE 1:1".into());
+                self.run("PSPACE".into())?;
+                set?;
+            }
+            // It takes one word. A scale of the list is known by its factor too,
+            // in the units of the page.
+            let word = |own: &String| !own.contains(|c: char| c.is_whitespace() || c == '"');
+            self.run(match name.filter(word) {
+                Some(name) => format!("VPSCALE {name}"),
+                None => format!("VPSCALE {factor}"),
+            })?;
+            let factor = factor * page_unit;
+            if let Some(name) = &view.template {
+                self.run(format!("VIEWTEMPLATE LINK \"{name}\""))?;
+            }
+            let mut own = self.viewport(handle)?;
+            let middle = model.map_or((0.0, 0.0), |(min, max)| {
+                ((min.0 + max.0) / 2.0, (min.1 + max.1) / 2.0)
+            });
+            own.view_target = Vector3::new(middle.0, middle.1, 0.0);
+            own.view_center = Vector3::ZERO;
+            own.view_height = own.height / factor;
+            // Only one that shows all of the model has nothing to aim at.
+            own.status.locked = views.len() == 1 && wanted.is_none() && model.is_some();
+            self.update(vec![EntityType::Viewport(own)])?;
+        }
+        let document = self.document();
+        let left = selected.into_iter().filter(|own| document.get_entity(*own).is_some());
+        let left: Vec<Handle> = left.collect();
+        self.host.set_selection(&left).map_err(refused)
     }
 
     /// Puts the only viewport of the layout on the screen in `space`.

@@ -151,6 +151,7 @@
  "The title block has too many cells.": "Η πινακίδα έχει πάρα πολλά κελιά.",
  "The title block is in use (sheets: {}), so its paper stays. For another paper, start from a copy.": "Η πινακίδα χρησιμοποιείται (φύλλα: {0}), οπότε το χαρτί της δεν αλλάζει. Για άλλο χαρτί, ξεκινήστε από αντίγραφο.",
  "The values are saved.": "Οι τιμές αποθηκεύτηκαν.",
+ "The viewports would be too small. Choose fewer of them.": "Τα παράθυρα προβολής θα ήταν πολύ μικρά. Επιλέξτε λιγότερα.",
  "These values have no cell any more:": "Αυτές οι τιμές δεν έχουν πλέον κελί:",
  "This logo has effects that lines cannot show. It becomes a picture.": "Αυτό το λογότυπο έχει εφέ που δεν αποδίδονται με γραμμές. Θα γίνει εικόνα.",
  "This name cannot be used. Use letters, digits, spaces, - and _.": "Αυτό το όνομα δεν μπορεί να χρησιμοποιηθεί. Χρησιμοποιήστε γράμματα, ψηφία, κενά, - και _.",

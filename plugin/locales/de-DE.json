@@ -151,6 +151,7 @@
  "The title block has too many cells.": "Das Schriftfeld hat zu viele Zellen.",
  "The title block is in use (sheets: {}), so its paper stays. For another paper, start from a copy.": "Das Schriftfeld wird verwendet (Blätter: {0}), daher bleibt sein Papier unverändert. Für anderes Papier mit einer Kopie beginnen.",
  "The values are saved.": "Die Werte sind gespeichert.",
+ "The viewports would be too small. Choose fewer of them.": "Die Ansichtsfenster würden zu klein. Weniger davon wählen.",
  "These values have no cell any more:": "Diese Werte haben keine Zelle mehr:",
  "This logo has effects that lines cannot show. It becomes a picture.": "Dieses Logo hat Effekte, die sich nicht mit Linien darstellen lassen. Es wird in ein Bild umgewandelt.",
  "This name cannot be used. Use letters, digits, spaces, - and _.": "Dieser Name ist nicht möglich. Buchstaben, Ziffern, Leerzeichen, - und _ verwenden.",

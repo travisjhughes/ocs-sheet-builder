@@ -151,6 +151,7 @@
  "The title block has too many cells.": "Asosiy yozuvda katakçalar juda köp.",
  "The title block is in use (sheets: {}), so its paper stays. For another paper, start from a copy.": "Asosiy yozuv işlatilmoqda (varaqlar: {0}), şuning uçun uning qoğozi özgarmaydi. Boşqa qoğoz uçun nusxadan boşlang.",
  "The values are saved.": "Qiymatlar saqlandi.",
+ "The viewports would be too small. Choose fewer of them.": "Ko‘rish oynalari juda kiçik böladi. Kamroq tanlang.",
  "These values have no cell any more:": "Bu qiymatlarning endi katakçasi yöq:",
  "This logo has effects that lines cannot show. It becomes a picture.": "Bu logotipda çiziqlar bilan körsatib bölmaydigan effektlar bor. U rasmga aylantiriladi.",
  "This name cannot be used. Use letters, digits, spaces, - and _.": "Bu nomdan foydalanib bölmaydi. Harflar, raqamlar, böşliqlar, - va _ dan foydalaning.",

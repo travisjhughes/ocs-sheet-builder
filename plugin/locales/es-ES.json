@@ -151,6 +151,7 @@
  "The title block has too many cells.": "El cajetín tiene demasiadas celdas.",
  "The title block is in use (sheets: {}), so its paper stays. For another paper, start from a copy.": "El cajetín está en uso (hojas: {0}), por lo que su papel no cambia. Para otro papel, parta de una copia.",
  "The values are saved.": "Los valores se han guardado.",
+ "The viewports would be too small. Choose fewer of them.": "Las ventanas gráficas serían demasiado pequeñas. Elija menos.",
  "These values have no cell any more:": "Estos valores ya no tienen celda:",
  "This logo has effects that lines cannot show. It becomes a picture.": "Este logotipo tiene efectos que no se pueden representar con líneas. Se convierte en una imagen.",
  "This name cannot be used. Use letters, digits, spaces, - and _.": "Este nombre no se puede usar. Use letras, dígitos, espacios, - y _.",

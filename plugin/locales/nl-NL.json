@@ -151,6 +151,7 @@
  "The title block has too many cells.": "Het titelblok heeft te veel cellen.",
  "The title block is in use (sheets: {}), so its paper stays. For another paper, start from a copy.": "Het titelblok is in gebruik (bladen: {0}), dus het papier blijft gelijk. Begin met een kopie als u ander papier wilt.",
  "The values are saved.": "De waarden zijn opgeslagen.",
+ "The viewports would be too small. Choose fewer of them.": "De viewports zouden te klein worden. Kies er minder.",
  "These values have no cell any more:": "Deze waarden hebben geen cel meer:",
  "This logo has effects that lines cannot show. It becomes a picture.": "Dit logo heeft effecten die niet met lijnen kunnen worden weergegeven. Het wordt een afbeelding.",
  "This name cannot be used. Use letters, digits, spaces, - and _.": "Deze naam kan niet worden gebruikt. Gebruik letters, cijfers, spaties, - en _.",

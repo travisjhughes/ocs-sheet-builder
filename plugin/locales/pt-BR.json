@@ -151,6 +151,7 @@
  "The title block has too many cells.": "O carimbo tem células demais.",
  "The title block is in use (sheets: {}), so its paper stays. For another paper, start from a copy.": "O carimbo está em uso (folhas: {0}), por isso o papel não muda. Para usar outro papel, comece com uma cópia.",
  "The values are saved.": "Os valores foram salvos.",
+ "The viewports would be too small. Choose fewer of them.": "As viewports ficariam pequenas demais. Escolha menos.",
  "These values have no cell any more:": "Estes valores não têm mais célula:",
  "This logo has effects that lines cannot show. It becomes a picture.": "Este logotipo tem efeitos que não podem ser mostrados com linhas. Ele será convertido em imagem.",
  "This name cannot be used. Use letters, digits, spaces, - and _.": "Este nome não pode ser usado. Use letras, números, espaços, - e _.",

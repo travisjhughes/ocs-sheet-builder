@@ -3,7 +3,7 @@
 
 use ocs_plugin_api::host::document::io::dwg::DwgReader;
 use ocs_plugin_api::host::document::objects::ObjectType;
-use ocs_plugin_api::host::document::CadDocument;
+use ocs_plugin_api::host::document::{CadDocument, Handle};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::io::{BufRead, BufReader, Write};
@@ -1321,6 +1321,35 @@ fn a_user_in_a_viewport_places_and_changes_title_blocks() {
     }
     assert_eq!(host.value("S-01", "DRAWN"), if done { "KM" } else { "TH" });
     assert_eq!(host.query("Insert").len(), 2);
+}
+
+/// An old file has no scales, and the notes in a viewport follow one all the
+/// same.
+#[test]
+fn a_drawing_without_a_scale_list_gets_a_linked_scale() {
+    let Some(mut host) = Host::start() else { return };
+    let file = host.file("old.dxf");
+    let lines = [
+        "0", "SECTION", "2", "HEADER", "9", "$ACADVER", "1", "AC1015", "9", "$INSUNITS", "70", "4",
+        "9", "$MEASUREMENT", "70", "1", "0", "ENDSEC", "0", "SECTION", "2", "ENTITIES", "0", "LINE",
+        "8", "0", "10", "0", "20", "0", "11", "10000", "21", "5000", "0", "ENDSEC", "0", "EOF", "",
+    ];
+    std::fs::write(&file, lines.join("\n")).unwrap();
+    let opened = host.act(json!({"op": "open", "path": file}));
+    assert_eq!(opened["ok"], true, "{opened}");
+    host.settle();
+    host.build("Company", &[]);
+    host.put("Company", "S-01", &[]);
+    let shown = host.value("S-01", "SCALE");
+    let saved = host.saved();
+    let view = host.views("S-01")[0]["handle"].clone();
+    let handle = Handle::new(u64::from_str_radix(view.as_str().unwrap().trim_start_matches("0x"), 16).unwrap());
+    let own = saved.viewport_annotation_scale(handle).and_then(|own| saved.objects.get(&own));
+    let name = own.and_then(|own| match own {
+        ObjectType::Scale(own) => Some(own.name.clone()),
+        _ => None,
+    });
+    assert_eq!(name, Some(shown));
 }
 
 #[test]

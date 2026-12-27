@@ -151,6 +151,7 @@
  "The title block has too many cells.": "تحتوي كتلة العنوان على عدد كبير جدًا من الخلايا.",
  "The title block is in use (sheets: {}), so its paper stays. For another paper, start from a copy.": "كتلة العنوان مستخدمة (الأوراق: {0})، لذا يبقى حجم ورقها كما هو. لاستخدام ورق آخر، ابدأ من نسخة.",
  "The values are saved.": "تم حفظ القيم.",
+ "The viewports would be too small. Choose fewer of them.": "ستكون إطارات العرض صغيرة جدًا. اختر عددًا أقل منها.",
  "These values have no cell any more:": "لم تعد لهذه القيم خلايا:",
  "This logo has effects that lines cannot show. It becomes a picture.": "يحتوي هذا الشعار على تأثيرات لا يمكن إظهارها بالخطوط. سيُحوَّل إلى صورة.",
  "This name cannot be used. Use letters, digits, spaces, - and _.": "لا يمكن استخدام هذا الاسم. استخدم الحروف والأرقام والمسافات و - و _.",

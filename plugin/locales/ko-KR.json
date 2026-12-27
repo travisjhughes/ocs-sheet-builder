@@ -151,6 +151,7 @@
  "The title block has too many cells.": "표제란에 셀이 너무 많습니다.",
  "The title block is in use (sheets: {}), so its paper stays. For another paper, start from a copy.": "표제란이 사용 중이므로(시트: {0}) 용지는 그대로 유지됩니다. 다른 용지를 사용하려면 사본에서 시작하십시오.",
  "The values are saved.": "값이 저장되었습니다.",
+ "The viewports would be too small. Choose fewer of them.": "뷰포트가 너무 작아집니다. 더 적게 선택하십시오.",
  "These values have no cell any more:": "다음 값에는 더 이상 셀이 없습니다:",
  "This logo has effects that lines cannot show. It becomes a picture.": "이 로고에는 선으로 표현할 수 없는 효과가 있어 그림으로 변환됩니다.",
  "This name cannot be used. Use letters, digits, spaces, - and _.": "이 이름은 사용할 수 없습니다. 문자, 숫자, 공백, - 및 _을 사용하십시오.",

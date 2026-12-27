@@ -151,6 +151,7 @@
  "The title block has too many cells.": "Popisové pole má příliš mnoho buněk.",
  "The title block is in use (sheets: {}), so its paper stays. For another paper, start from a copy.": "Popisové pole se používá (listy: {0}), proto jeho papír zůstává. Pro jiný papír začněte od kopie.",
  "The values are saved.": "Hodnoty jsou uloženy.",
+ "The viewports would be too small. Choose fewer of them.": "Výřezy by byly příliš malé. Vyberte jich méně.",
  "These values have no cell any more:": "Tyto hodnoty již nemají buňku:",
  "This logo has effects that lines cannot show. It becomes a picture.": "Toto logo má efekty, které nelze zobrazit čarami. Převede se na obrázek.",
  "This name cannot be used. Use letters, digits, spaces, - and _.": "Tento název nelze použít. Použijte písmena, číslice, mezery, - a _.",

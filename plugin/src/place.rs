@@ -7,6 +7,7 @@ use ocs_plugin_api::dialog::{ControlWidth, DialogControl, VerticalAlign};
 
 use crate::drawing::{lost_lines, shared_values, Block, Drawing, TitleSheet};
 use crate::form::{danger, group, line, note, sketch, Form};
+use crate::frames::Arrangement;
 use crate::library;
 use crate::page::Room;
 use crate::preview::Preview;
@@ -62,6 +63,17 @@ pub enum Origin {
     Update(Box<BuildRequest>),
 }
 
+/// A viewport to make.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ViewRequest {
+    /// Left, bottom, right and top in millimetres from the corner of the paper.
+    pub frame: [f64; 4],
+    /// The name of its view template.
+    pub template: Option<String>,
+    /// The name of its scale; none for the one that shows all of the model.
+    pub scale: Option<String>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct PlaceRequest {
     pub from: Origin,
@@ -70,6 +82,8 @@ pub struct PlaceRequest {
     pub page: bool,
     /// Makes the viewport fit in the free space.
     pub fit: bool,
+    /// The viewports of the sheet; none to leave those that are there.
+    pub views: Option<Vec<ViewRequest>>,
     pub values: Values,
     pub shared: Vec<(String, String)>,
 }
@@ -383,6 +397,14 @@ impl State {
         if !self.losses().is_empty() && !self.accept_loss {
             return Err(t!("Confirm that the values listed here can be removed.").into_owned());
         }
+        let free = self.design().zip(self.parts()).map(|(design, parts)| parts.free_mm(design));
+        let views = free.filter(|_| new).map(|free| {
+            let frames = Arrangement::One.frames(free).ok_or_else(|| {
+                t!("The viewports would be too small. Choose fewer of them.").into_owned()
+            })?;
+            let view = |frame| ViewRequest { frame, template: None, scale: None };
+            Ok::<_, String>(frames.into_iter().map(view).collect())
+        });
         let (shared, own) = self.rows();
         Ok(PlaceRequest {
             from,
@@ -390,6 +412,7 @@ impl State {
             new,
             page: self.page && self.other_page(),
             fit: self.fit,
+            views: views.transpose()?,
             values: own
                 .into_iter()
                 .map(|(tag, _, value)| (tag, value))

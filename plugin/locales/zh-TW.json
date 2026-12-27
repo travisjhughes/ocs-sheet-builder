@@ -151,6 +151,7 @@
  "The title block has too many cells.": "圖框的儲存格過多。",
  "The title block is in use (sheets: {}), so its paper stays. For another paper, start from a copy.": "圖框正在使用中（圖紙：{0}），因此其紙張保持不變。若要使用其他紙張，請從副本開始。",
  "The values are saved.": "值已儲存。",
+ "The viewports would be too small. Choose fewer of them.": "視埠會太小。請減少數量。",
  "These values have no cell any more:": "這些值已沒有對應的儲存格：",
  "This logo has effects that lines cannot show. It becomes a picture.": "此標誌含有線條無法呈現的效果，會轉換為圖片。",
  "This name cannot be used. Use letters, digits, spaces, - and _.": "無法使用此名稱。請使用字母、數字、空格、- 和 _。",

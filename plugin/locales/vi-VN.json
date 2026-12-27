@@ -151,6 +151,7 @@
  "The title block has too many cells.": "Khung tên có quá nhiều ô.",
  "The title block is in use (sheets: {}), so its paper stays. For another paper, start from a copy.": "Khung tên đang được dùng (số tờ: {0}) nên khổ giấy được giữ nguyên. Muốn dùng khổ giấy khác, hãy bắt đầu từ một bản sao.",
  "The values are saved.": "Đã lưu các giá trị.",
+ "The viewports would be too small. Choose fewer of them.": "Các khung nhìn sẽ quá nhỏ. Hãy chọn ít hơn.",
  "These values have no cell any more:": "Các giá trị này không còn ô nào:",
  "This logo has effects that lines cannot show. It becomes a picture.": "Logo này có hiệu ứng không thể thể hiện bằng nét vẽ. Logo sẽ được chuyển thành hình ảnh.",
  "This name cannot be used. Use letters, digits, spaces, - and _.": "Không thể dùng tên này. Hãy dùng chữ cái, chữ số, dấu cách, - và _.",
