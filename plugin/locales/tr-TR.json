@@ -153,6 +153,7 @@
  "The library has a file with this name.": "Kütüphanede bu adla bir dosya var.",
  "The logo file is larger than 20 MB. Use a smaller one.": "Logo dosyası 20 MB'tan büyük. Daha küçük bir dosya kullanın.",
  "The margins leave no room. Make them smaller or choose a larger paper.": "Kenar boşlukları yer bırakmıyor. Boşlukları küçültün veya daha büyük bir kâğıt seçin.",
+ "The sheet has changed. Look at it again.": "Pafta değişti. Yeniden kontrol edin.",
  "The table is full, so the oldest revision is removed: {}": "Tablo dolu, bu nedenle en eski revizyon kaldırılacak: {0}",
  "The title block has a logo.": "Antette bir logo var.",
  "The title block has too many cells.": "Antette çok fazla hücre var.",

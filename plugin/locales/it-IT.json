@@ -153,6 +153,7 @@
  "The library has a file with this name.": "La biblioteca contiene già un file con questo nome.",
  "The logo file is larger than 20 MB. Use a smaller one.": "Il file del logo supera i 20 MB. Usarne uno più piccolo.",
  "The margins leave no room. Make them smaller or choose a larger paper.": "I margini non lasciano spazio. Ridurli o scegliere un formato di foglio più grande.",
+ "The sheet has changed. Look at it again.": "Il foglio è cambiato. Controllarlo di nuovo.",
  "The table is full, so the oldest revision is removed: {}": "La tabella è piena, quindi viene rimossa la revisione più vecchia: {0}",
  "The title block has a logo.": "Il cartiglio ha un logo.",
  "The title block has too many cells.": "Il cartiglio ha troppe celle.",

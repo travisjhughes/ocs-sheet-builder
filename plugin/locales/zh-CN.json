@@ -153,6 +153,7 @@
  "The library has a file with this name.": "库中已有同名文件。",
  "The logo file is larger than 20 MB. Use a smaller one.": "徽标文件大于 20 MB。请使用较小的文件。",
  "The margins leave no room. Make them smaller or choose a larger paper.": "页边距没有留下空间。请减小页边距或选择更大的纸张。",
+ "The sheet has changed. Look at it again.": "图纸已更改。请重新查看。",
  "The table is full, so the oldest revision is removed: {}": "表格已满，因此将删除最早的修订: {0}",
  "The title block has a logo.": "标题栏有徽标。",
  "The title block has too many cells.": "标题栏的单元格过多。",

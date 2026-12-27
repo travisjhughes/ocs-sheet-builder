@@ -265,16 +265,21 @@ fn work(host: &mut dyn HostApi, window: Window, job: Job) -> Option<Window> {
                 }
             }
         }
-        (Window::Place(mut own), Job::Place(request)) => match write::place(host, &request) {
-            Ok(lines) => {
-                say(host, &lines);
-                None
+        (Window::Place(mut own), Job::Place(request)) => {
+            if own.is_outdated(read(host)) {
+                return Some(Window::Place(own));
             }
-            Err(error) => {
-                own.error = Some(error);
-                Some(Window::Place(own))
+            match write::place(host, &request) {
+                Ok(lines) => {
+                    say(host, &lines);
+                    None
+                }
+                Err(error) => {
+                    own.error = Some(error);
+                    Some(Window::Place(own))
+                }
             }
-        },
+        }
         (Window::Manage(own), job) => Some(manage_work(host, own, job)),
         (window, _) => Some(window),
     }

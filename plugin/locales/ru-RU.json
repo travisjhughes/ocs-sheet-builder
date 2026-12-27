@@ -153,6 +153,7 @@
  "The library has a file with this name.": "В библиотеке уже есть файл с этим именем.",
  "The logo file is larger than 20 MB. Use a smaller one.": "Файл логотипа больше 20 MB. Используйте файл меньшего размера.",
  "The margins leave no room. Make them smaller or choose a larger paper.": "Поля не оставляют места. Уменьшите их или выберите больший формат листа.",
+ "The sheet has changed. Look at it again.": "Лист изменился. Проверьте его ещё раз.",
  "The table is full, so the oldest revision is removed: {}": "Таблица заполнена, поэтому самое старое изменение удаляется: {0}",
  "The title block has a logo.": "В основной надписи есть логотип.",
  "The title block has too many cells.": "В основной надписи слишком много ячеек.",

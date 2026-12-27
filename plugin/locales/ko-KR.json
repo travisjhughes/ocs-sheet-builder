@@ -153,6 +153,7 @@
  "The library has a file with this name.": "라이브러리에 이름이 같은 파일이 이미 있습니다.",
  "The logo file is larger than 20 MB. Use a smaller one.": "로고 파일이 20 MB보다 큽니다. 더 작은 파일을 사용하십시오.",
  "The margins leave no room. Make them smaller or choose a larger paper.": "여백 때문에 남는 공간이 없습니다. 여백을 줄이거나 더 큰 용지를 선택하십시오.",
+ "The sheet has changed. Look at it again.": "시트가 변경되었습니다. 다시 확인하십시오.",
  "The table is full, so the oldest revision is removed: {}": "표가 가득 차서 가장 오래된 개정이 제거됩니다: {0}",
  "The title block has a logo.": "표제란에 로고가 있습니다.",
  "The title block has too many cells.": "표제란에 셀이 너무 많습니다.",

@@ -153,6 +153,7 @@
  "The library has a file with this name.": "В библиотеката вече има файл с това име.",
  "The logo file is larger than 20 MB. Use a smaller one.": "Файлът с логото е по-голям от 20 MB. Използвайте по-малък.",
  "The margins leave no room. Make them smaller or choose a larger paper.": "Полетата не оставят място. Намалете ги или изберете по-голям лист.",
+ "The sheet has changed. Look at it again.": "Листът е променен. Прегледайте го отново.",
  "The table is full, so the oldest revision is removed: {}": "Таблицата е пълна, затова най-старата ревизия се премахва: {0}",
  "The title block has a logo.": "Антетката има лого.",
  "The title block has too many cells.": "Антетката има твърде много клетки.",

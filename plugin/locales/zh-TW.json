@@ -153,6 +153,7 @@
  "The library has a file with this name.": "圖庫中已有同名檔案。",
  "The logo file is larger than 20 MB. Use a smaller one.": "標誌檔案大於 20 MB。請使用較小的檔案。",
  "The margins leave no room. Make them smaller or choose a larger paper.": "邊距沒有留下空間。請縮小邊距或選取較大的紙張。",
+ "The sheet has changed. Look at it again.": "圖紙已變更。請重新檢視。",
  "The table is full, so the oldest revision is removed: {}": "表格已滿，因此會移除最舊的修訂：{0}",
  "The title block has a logo.": "圖框有標誌。",
  "The title block has too many cells.": "圖框的儲存格過多。",

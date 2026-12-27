@@ -153,6 +153,7 @@
  "The library has a file with this name.": "लाइब्रेरी में इस नाम की फ़ाइल पहले से है।",
  "The logo file is larger than 20 MB. Use a smaller one.": "लोगो की फ़ाइल 20 MB से बड़ी है। छोटी फ़ाइल का उपयोग करें।",
  "The margins leave no room. Make them smaller or choose a larger paper.": "मार्जिन के कारण जगह नहीं बचती। उन्हें छोटा करें या बड़ा पेपर चुनें।",
+ "The sheet has changed. Look at it again.": "शीट बदल गई है। इसे फिर से देखें।",
  "The table is full, so the oldest revision is removed: {}": "तालिका भरी हुई है, इसलिए सबसे पुराना संशोधन हटाया जाएगा: {0}",
  "The title block has a logo.": "शीर्षक ब्लॉक में एक लोगो है।",
  "The title block has too many cells.": "शीर्षक ब्लॉक में बहुत ज़्यादा सेल हैं।",

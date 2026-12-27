@@ -153,6 +153,7 @@
  "The library has a file with this name.": "يوجد في المكتبة ملف بهذا الاسم.",
  "The logo file is larger than 20 MB. Use a smaller one.": "ملف الشعار أكبر من 20 MB. استخدم ملفًا أصغر.",
  "The margins leave no room. Make them smaller or choose a larger paper.": "الهوامش لا تترك مكانًا. صغّرها أو اختر ورقة أكبر.",
+ "The sheet has changed. Look at it again.": "تغيّرت الورقة. راجعها مرة أخرى.",
  "The table is full, so the oldest revision is removed: {}": "الجدول ممتلئ، لذا ستُزال أقدم مراجعة: {0}",
  "The title block has a logo.": "كتلة العنوان تحتوي على شعار.",
  "The title block has too many cells.": "تحتوي كتلة العنوان على عدد كبير جدًا من الخلايا.",

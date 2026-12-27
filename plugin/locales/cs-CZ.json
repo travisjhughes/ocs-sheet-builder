@@ -153,6 +153,7 @@
  "The library has a file with this name.": "V knihovně již je soubor s tímto názvem.",
  "The logo file is larger than 20 MB. Use a smaller one.": "Soubor loga je větší než 20 MB. Použijte menší.",
  "The margins leave no room. Make them smaller or choose a larger paper.": "Okraje nenechávají žádné místo. Zmenšete je nebo zvolte větší papír.",
+ "The sheet has changed. Look at it again.": "List se změnil. Zkontrolujte ho znovu.",
  "The table is full, so the oldest revision is removed: {}": "Tabulka je plná, proto se odebere nejstarší revize: {0}",
  "The title block has a logo.": "Popisové pole má logo.",
  "The title block has too many cells.": "Popisové pole má příliš mnoho buněk.",

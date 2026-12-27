@@ -153,6 +153,7 @@
  "The library has a file with this name.": "ライブラリに同じ名前のファイルが既にあります。",
  "The logo file is larger than 20 MB. Use a smaller one.": "ロゴのファイルが 20 MB を超えています。より小さいファイルを使用してください。",
  "The margins leave no room. Make them smaller or choose a larger paper.": "余白が大きすぎて場所が残りません。余白を小さくするか、大きい用紙を選択してください。",
+ "The sheet has changed. Look at it again.": "シートが変更されました。もう一度確認してください。",
  "The table is full, so the oldest revision is removed: {}": "表がいっぱいのため、最も古いリビジョンが削除されます: {0}",
  "The title block has a logo.": "表題欄にはロゴがあります。",
  "The title block has too many cells.": "表題欄のセルが多すぎます。",

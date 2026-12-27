@@ -742,6 +742,11 @@ impl Writer<'_> {
                 self.run("PSPACE".into())?;
                 set?;
             }
+            // Only a scale of the list can be linked.
+            let lacking = name.as_deref().map(|own| page::lacking(self.document(), own));
+            for (name, ratio) in lacking.unwrap_or_default() {
+                self.run(format!("SCALELISTEDIT ADD {name} {ratio}"))?;
+            }
             // It takes one word. A scale of the list is known by its factor too,
             // in the units of the page.
             let word = |own: &String| !own.contains(|c: char| c.is_whitespace() || c == '"');

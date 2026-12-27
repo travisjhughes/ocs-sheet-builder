@@ -1381,15 +1381,63 @@ fn a_drawing_without_a_scale_list_gets_a_linked_scale() {
     host.build("Company", &[]);
     host.put("Company", "S-01", &[]);
     let shown = host.value("S-01", "SCALE");
+    assert_eq!(linked(&mut host, "S-01"), [shown]);
+}
+
+/// The names of the scales that the viewports of `sheet` are linked to.
+fn linked(host: &mut Host, sheet: &str) -> Vec<String> {
+    let views = host.views(sheet);
     let saved = host.saved();
-    let view = host.views("S-01")[0]["handle"].clone();
-    let handle = Handle::new(u64::from_str_radix(view.as_str().unwrap().trim_start_matches("0x"), 16).unwrap());
-    let own = saved.viewport_annotation_scale(handle).and_then(|own| saved.objects.get(&own));
-    let name = own.and_then(|own| match own {
-        ObjectType::Scale(own) => Some(own.name.clone()),
-        _ => None,
-    });
-    assert_eq!(name, Some(shown));
+    let name = |view: &Value| {
+        let handle = view["handle"].as_str().unwrap().trim_start_matches("0x");
+        let handle = Handle::new(u64::from_str_radix(handle, 16).unwrap());
+        let own = saved.viewport_annotation_scale(handle).and_then(|own| saved.objects.get(&own));
+        match own {
+            Some(ObjectType::Scale(own)) => own.name.clone(),
+            _ => "(none)".to_string(),
+        }
+    };
+    views.iter().map(name).collect()
+}
+
+/// A list with ratios only: a drawing in feet and inches is offered the usual
+/// scales of its own all the same, and they are linked.
+#[test]
+fn a_scale_that_the_list_lacks_is_linked_too() {
+    let Some(mut host) = Host::start() else { return };
+    host.run("INSUNITS 1");
+    host.run("MEASUREMENT 0");
+    host.line([1200.0, 600.0]);
+    host.build("Company", &[]);
+    let saved = host.saved();
+    for own in saved.objects.values() {
+        // The current one must stay.
+        if let ObjectType::Scale(own) = own {
+            if own.name != "1:1" {
+                host.run(&format!("SCALELISTEDIT DELETE FORCE {}", own.name));
+            }
+        }
+    }
+    host.run("SCALELISTEDIT ADD 1:2");
+    host.put("Company", "S-01", &[]);
+    let shown = host.value("S-01", "SCALE");
+    assert!(shown.ends_with("= 1'-0\""), "{shown}");
+    assert_eq!(linked(&mut host, "S-01"), [shown]);
+    // One that was added must not hide the others.
+    host.run("TITLEBLOCKPLACE");
+    host.all(&["sheet=New sheet"]);
+    let offered = options(&mut host, "scale_1");
+    host.cancel();
+    assert!(offered.len() > 10, "{offered:?}");
+    host.undo();
+    // Both chosen.
+    let chosen = ["1/4\" = 1'-0\"", "1-1/2\" = 1'-0\""];
+    let [one, two] = chosen.map(String::from);
+    host.put("Company", "S-02", &["arrange=2 side by side", &format!("scale_1={one}"), &format!("scale_2={two}")]);
+    let own = linked(&mut host, "S-02");
+    assert!(own.len() == 2 && own.contains(&one) && own.contains(&two), "{own:?}");
+    host.undo();
+    assert_eq!(host.layouts().len(), 2, "each sheet is one step");
 }
 
 #[test]
@@ -1799,6 +1847,70 @@ fn a_page_setup_after_the_sheet() {
     assert_eq!(host.value("S-01", "SCALE"), scale);
     host.undo();
     assert_eq!(host.layouts().len(), 2, "the sheet goes in one step");
+}
+
+/// Writes what the page setup window of the program writes for an A4 page in
+/// millimetres.
+fn a4_in_millimetres(host: &mut Host, layout: &str) {
+    let own = host.layouts().into_iter().find(|own| own["name"] == layout).unwrap();
+    let updates = json!([
+        {"path": "/plot_paper_units", "value": 1},
+        {"path": "/paper_width", "value": 210.0},
+        {"path": "/paper_height", "value": 297.0},
+        {"path": "/paper_size", "value": "ISO_A4_(210.00_x_297.00_MM)"},
+    ]);
+    let set = host.act(json!({"op": "set_properties", "collection": "objects", "handle": own["handle"], "updates": updates}));
+    assert_eq!(set["ok"], true, "{set}");
+    host.settle();
+}
+
+/// The page setup window can still hold the page of the new layout, in the
+/// other units.
+#[test]
+fn a_page_in_the_old_units_is_told() {
+    let Some(mut host) = Host::start() else { return };
+    host.run("INSUNITS 1");
+    host.run("MEASUREMENT 0");
+    host.line([1200.0, 600.0]);
+    host.build("Company", &["paper=ANSI D (22.00 × 34.00 in)"]);
+    host.put("Company", "S-01", &[]);
+    host.settle();
+    let manage = |host: &mut Host| {
+        host.run("TITLEBLOCKMANAGE");
+        host.all(&["button=page_sheets"]);
+        let window = host.window().to_string();
+        host.cancel();
+        window
+    };
+    let wrong = "Sheets with a wrong scale: 1";
+    assert!(!manage(&mut host).contains(wrong));
+    a4_in_millimetres(&mut host, "S-01");
+    let window = manage(&mut host);
+    assert!(window.contains(wrong), "{window}");
+}
+
+/// A window of the program can change the page while this one is open.
+#[test]
+fn a_sheet_that_changed_under_the_window_is_shown_again() {
+    let Some(mut host) = Host::start() else { return };
+    host.line([10_000.0, 5_000.0]);
+    host.build("Company", &[]);
+    open_layout1(&mut host);
+    let view = first_view(&mut host);
+    host.run("TITLEBLOCKPLACE");
+    host.all(&["block=Company", "sheet=Layout1", "arrange=2 side by side"]);
+    move_view(&mut host, &view);
+    let moved = sides(&first_view(&mut host));
+    host.all(&["submit"]);
+    assert_eq!(host.problem(), "The sheet has changed. Look at it again.");
+    assert_eq!(host.query("Insert").len(), 0);
+    // The viewport is one of the user now.
+    assert!(options(&mut host, "arrange").is_empty());
+    host.all(&["fit=0", "page=0", "submit"]);
+    assert!(host.window().is_null(), "{}", host.window()["values"]);
+    let views = host.views("Layout1");
+    assert_eq!(views.len(), 1);
+    assert_eq!(sides(&views[0]), moved);
 }
 
 /// `cargo test --test host -- --ignored an_edit --nocapture`, by hand: it

@@ -165,6 +165,24 @@ impl State {
         Self { greets: true, ..Self::new(drawing, None, current) }
     }
 
+    /// Takes in the drawing of now when the page or the viewports of the sheet
+    /// changed while the window was open, and tells whether they did.
+    pub fn is_outdated(&mut self, now: Drawing) -> bool {
+        let Some(name) = &self.layout else { return false };
+        let sheet = |own: &Drawing| {
+            let page = own.layouts.iter().find(|(own, _)| own == name).map(|(_, page)| *page);
+            let present = own.present.get(name).copied();
+            (page, present, own.fresh.contains(name), own.inch_pages.contains(name))
+        };
+        if sheet(&self.drawing) == sheet(&now) {
+            return false;
+        }
+        self.drawing = now;
+        self.keep_title_block();
+        self.error = Some(t!("The sheet has changed. Look at it again.").into_owned());
+        true
+    }
+
     /// A sheet that has a title block does not go without one: to take it away
     /// is not the work of this window.
     fn keep_title_block(&mut self) {

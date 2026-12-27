@@ -153,6 +153,7 @@
  "The library has a file with this name.": "Kirjastossa on jo tämänniminen tiedosto.",
  "The logo file is larger than 20 MB. Use a smaller one.": "Logotiedosto on suurempi kuin 20 MB. Käytä pienempää.",
  "The margins leave no room. Make them smaller or choose a larger paper.": "Marginaalit eivät jätä tilaa. Pienennä niitä tai valitse suurempi paperi.",
+ "The sheet has changed. Look at it again.": "Arkki on muuttunut. Tarkista se uudelleen.",
  "The table is full, so the oldest revision is removed: {}": "Taulukko on täynnä, joten vanhin revisio poistetaan: {0}",
  "The title block has a logo.": "Nimiössä on logo.",
  "The title block has too many cells.": "Nimiössä on liian monta solua.",

@@ -634,6 +634,22 @@ pub fn scale_named(document: &Document, name: &str) -> Option<f64> {
     })
 }
 
+/// The usual scales that the drawing lacks, each with its ratio, when `name` is
+/// one of them. All of them, because the list with only one would offer no
+/// other from then on.
+pub fn lacking(document: &Document, name: &str) -> Vec<(&'static str, String)> {
+    let has = |name: &str| {
+        document.objects.values().any(|object| {
+            matches!(object, ObjectType::Scale(own) if own.name.eq_ignore_ascii_case(name))
+        })
+    };
+    let own: Vec<_> = usual(document).iter().filter(|(own, _)| !has(own)).collect();
+    if !own.iter().any(|(own, _)| own.eq_ignore_ascii_case(name)) {
+        return Vec::new();
+    }
+    own.into_iter().map(|(name, own)| (*name, ratio(1.0 / own))).collect()
+}
+
 /// Not a scale that an external reference brought.
 fn is_own(scale: &Scale) -> bool {
     !scale.is_temporary

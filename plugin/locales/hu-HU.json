@@ -153,6 +153,7 @@
  "The library has a file with this name.": "A könyvtárban már van ilyen nevű fájl.",
  "The logo file is larger than 20 MB. Use a smaller one.": "A logófájl nagyobb, mint 20 MB. Használjon kisebbet.",
  "The margins leave no room. Make them smaller or choose a larger paper.": "A margók nem hagynak helyet. Csökkentse őket, vagy válasszon nagyobb papírt.",
+ "The sheet has changed. Look at it again.": "A lap megváltozott. Ellenőrizze újra.",
  "The table is full, so the oldest revision is removed: {}": "A táblázat megtelt, ezért a legrégebbi revízió törlődik: {0}",
  "The title block has a logo.": "A rajzpecsétnek van logója.",
  "The title block has too many cells.": "A rajzpecsétben túl sok cella van.",
