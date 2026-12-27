@@ -27,8 +27,23 @@ fn library() -> PathBuf {
     std::env::current_exe().unwrap().with_file_name(name)
 }
 
+/// Where the plugin keeps its settings, with `home` as the folder of the user.
+fn settings_file(home: &Path) -> PathBuf {
+    let base = if cfg!(target_os = "macos") {
+        home.join("Library/Application Support")
+    } else {
+        home.to_path_buf()
+    };
+    base.join("ocs-sheet-builder").join("settings.json")
+}
+
 impl Host {
+    /// Without the window that opens for each new layout.
     fn start() -> Option<Host> {
+        Self::start_with(false)
+    }
+
+    fn start_with(open_for_new: bool) -> Option<Host> {
         let Some(bin) = std::env::var_os("OCS_BIN") else {
             eprintln!("skipped: OCS_BIN is not set");
             return None;
@@ -45,6 +60,10 @@ impl Host {
         let digest: String = Sha256::digest(std::fs::read(&library).unwrap()).iter().map(|b| format!("{b:02x}")).collect();
         let lock = json!({"version": 1, "plugins": {ID: {"sha256": digest, "library": name}}});
         std::fs::write(plugins.join("plugin.lock.json"), lock.to_string()).unwrap();
+        let settings = json!({"open_for_new": open_for_new});
+        let file = settings_file(dir.path());
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, settings.to_string()).unwrap();
         let mut child = Command::new(bin)
             .arg("--serve")
             .env("OCS_PLUGINS_DIR", &plugins)
@@ -1598,4 +1617,121 @@ fn the_selection_of_the_user_stays() {
     assert_eq!(host.views("Layout1").len(), 2);
     let state = host.op(json!({"protocol": 1, "op": "state"}));
     assert_eq!(state["selection"], json!([line]));
+}
+
+#[test]
+fn the_switch_is_remembered() {
+    let Some(mut host) = Host::start_with(true) else { return };
+    let settings = settings_file(host.dir.path());
+    // As a version without the switch wrote it.
+    std::fs::write(&settings, json!({"library": host.dir.path()}).to_string()).unwrap();
+    host.run("TITLEBLOCKPLACE");
+    assert_eq!(host.shown("auto"), json!({"Bool": true}).to_string());
+    host.all(&["auto=0"]);
+    host.cancel();
+    host.run("TITLEBLOCKPLACE");
+    assert_eq!(host.shown("auto"), json!({"Bool": false}).to_string());
+    host.cancel();
+    let file = std::fs::read_to_string(settings).unwrap();
+    let own: Value = serde_json::from_str(&file).unwrap();
+    assert_eq!(own["library"], json!(host.dir.path()));
+}
+
+/// Closes the window that opened by itself: the channel owns no command of it,
+/// and cannot press its button.
+fn skip(host: &mut Host) {
+    let done = host.act(json!({"op": "cancel"}));
+    assert_eq!(done["ok"], true, "{done}");
+    assert!(host.window().is_null());
+}
+
+#[test]
+fn a_new_layout_opens_the_window() {
+    let Some(mut host) = Host::start_with(true) else { return };
+    host.line([10_000.0, 5_000.0]);
+    host.settle();
+    assert!(host.window().is_null(), "a new drawing and a line");
+    host.run("-LAYOUT New Alpha");
+    host.settle();
+    assert_eq!(host.shown("sheet"), "Alpha");
+    skip(&mut host);
+    host.undo();
+    assert!(host.window().is_null());
+    assert_eq!(host.layouts().len(), 2);
+    host.act(json!({"op": "redo"}));
+    host.settle();
+    assert_eq!(host.layouts().len(), 3);
+    assert!(host.window().is_null(), "it is the same layout");
+    host.run("-LAYOUT New Beta");
+    host.settle();
+    assert_eq!(host.shown("sheet"), "Beta");
+    skip(&mut host);
+}
+
+#[test]
+fn it_stays_closed() {
+    let Some(mut host) = Host::start_with(true) else { return };
+    host.line([10_000.0, 5_000.0]);
+    host.build("Company", &[]);
+    host.put("Company", "S-01", &[]);
+    host.settle();
+    let quiet = |host: &mut Host, what: &str| {
+        host.settle();
+        let window = host.window();
+        assert!(window.is_null(), "{what}: {}", window["values"]);
+    };
+    quiet(&mut host, "a sheet of the window");
+    host.run("-LAYOUT S Layout1");
+    quiet(&mut host, "a layout that is opened first");
+    host.run("-LAYOUT C S-01 S-02");
+    assert_eq!(host.layouts().len(), 4, "{:?}", host.layouts());
+    host.run("-LAYOUT S S-02");
+    quiet(&mut host, "a copy of a sheet");
+    let made = host.act(json!({"op": "layout_create", "name": "Quiet"}));
+    assert_eq!(made["ok"], true, "{made}");
+    quiet(&mut host, "made in the background");
+    host.run("-LAYOUT S Quiet");
+    quiet(&mut host, "made in the background, and opened then");
+    host.reopen("a.dwg");
+    quiet(&mut host, "a drawing that is opened");
+    host.run("-LAYOUT S S-01");
+    quiet(&mut host, "another layout of it");
+    host.run("SCRIPTCOMMANDS 0");
+    host.run("-LAYOUT New Off");
+    quiet(&mut host, "the plugin cannot write");
+    host.run("SCRIPTCOMMANDS 1");
+    host.run("LAYOUTCREATEVIEWPORT 0");
+    host.run("-LAYOUT New Bare");
+    quiet(&mut host, "without a first viewport");
+    host.run("LAYOUTCREATEVIEWPORT 1");
+    host.run("TITLEBLOCKPLACE");
+    host.all(&["auto=0"]);
+    host.cancel();
+    host.run("-LAYOUT New Last");
+    quiet(&mut host, "the switch is off");
+}
+
+/// `cargo test --test host -- --ignored an_edit --nocapture`, by hand: it
+/// measures.
+#[test]
+#[ignore]
+fn an_edit_does_not_read_the_drawing() {
+    let time = |auto: bool| {
+        let mut host = Host::start_with(auto)?;
+        let many: Vec<Value> =
+            (0..20_000).map(|n| json!({"type": "Line", "start": [n, 0], "end": [n, 9]})).collect();
+        for part in many.chunks(2_000) {
+            host.act(json!({"op": "entities_create", "layout": "Model", "entities": part}));
+        }
+        host.settle();
+        let start = Instant::now();
+        for n in 0..200 {
+            host.line([f64::from(n), 5.0]);
+        }
+        host.settle();
+        Some(start.elapsed().as_secs_f64())
+    };
+    let (Some(off), Some(on)) = (time(false), time(true)) else { return };
+    eprintln!("200 lines: {off:.2} s without the window, {on:.2} s with it");
+    assert!(on < off * 1.2);
 }

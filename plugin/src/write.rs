@@ -865,6 +865,14 @@ fn too_long() -> String {
     t!("The design has too many cells to be kept. Remove some.").into_owned()
 }
 
+/// Whether a command waits for its next step. It would take the first command of
+/// the plugin as its answer.
+pub fn is_busy(host: &mut dyn HostApi) -> bool {
+    // No object has this handle, so a command never gets it.
+    let pick = CommandRequest::Entity { handle: Handle::NULL, point: [0.0; 3] };
+    host.run_command(pick).is_err_and(|error| error.contains("does not exist"))
+}
+
 /// Why no title block can change now. Nothing changes while this is found out.
 pub fn barrier(host: &mut dyn HostApi) -> Option<String> {
     // The program tells only by an error whether scripts may run commands, and

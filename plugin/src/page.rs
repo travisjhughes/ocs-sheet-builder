@@ -420,13 +420,16 @@ pub fn is_untouched(document: &Document, layout: &Layout, ours: &[Handle]) -> bo
     if !a4 || layout.plot_paper_units != 1 || (units_in_mm(layout) - 1.0).abs() > 1e-9 {
         return false;
     }
-    let paper = paper_viewport(document, layout);
-    present(document, layout) != Present::Kept
-        && document
-            .entities()
-            .filter(|own| own.common().owner_handle == layout.block_record)
-            .filter(|own| own.common().handle != paper && !ours.contains(&own.common().handle))
-            .all(|own| matches!(own, EntityType::Viewport(_)))
+    present(document, layout) != Present::Kept && is_bare(document, layout, ours)
+}
+
+/// Whether nothing is on `layout` but viewports and the title blocks `ours`.
+pub fn is_bare(document: &Document, layout: &Layout, ours: &[Handle]) -> bool {
+    document
+        .entities()
+        .filter(|own| own.common().owner_handle == layout.block_record)
+        .filter(|own| !ours.contains(&own.common().handle))
+        .all(|own| matches!(own, EntityType::Viewport(_)))
 }
 
 /// The page of a new sheet without a title block: A4, or Letter in a drawing

@@ -57,6 +57,8 @@ pub enum Msg {
     /// The value of a property that sheets had their own of.
     Join(String, String),
     AcceptLoss(bool),
+    /// Whether the window opens for each new layout.
+    Auto(bool),
     Apply,
 }
 
@@ -115,6 +117,8 @@ pub struct State {
     shared: BTreeMap<String, String>,
     joined: Vec<(String, String)>,
     accept_loss: bool,
+    /// It opened by itself.
+    greets: bool,
     pub error: Option<String>,
 }
 
@@ -148,11 +152,17 @@ impl State {
             shared: BTreeMap::new(),
             joined: Vec::new(),
             accept_loss: false,
+            greets: false,
             error: None,
             drawing,
         };
         own.keep_title_block();
         own
+    }
+
+    /// The window that opens by itself for the new layout `current`.
+    pub fn greeting(drawing: Drawing, current: &str) -> Self {
+        Self { greets: true, ..Self::new(drawing, None, current) }
     }
 
     /// A sheet that has a title block does not go without one: to take it away
@@ -213,6 +223,7 @@ impl State {
                 self.joined.push((property, value));
             }
             M::AcceptLoss(on) => self.accept_loss = on,
+            M::Auto(on) => self.drawing.open_for_new = on,
             M::Apply => {}
         }
     }
@@ -632,7 +643,9 @@ impl State {
     pub fn form(&self) -> Form<Msg> {
         const PICTURE: (f32, f32) = (440.0, 420.0);
         let accept = if self.layout.is_none() { t!("Create") } else { t!("Set up") };
-        let mut form = Form::new(&t!("Set up a sheet"), &accept, &t!("Cancel"), 900.0);
+        // The layout stays as it is.
+        let close = if self.greets { t!("Skip") } else { t!("Cancel") };
+        let mut form = Form::new(&t!("Set up a sheet"), &accept, &close, 900.0);
         form.accept(Msg::Apply);
         let mut left = self.choices(&mut form);
         let (joins, losses) = (self.joins(), self.losses());
@@ -690,6 +703,9 @@ impl State {
             align_h: None,
             align_v: Some(VerticalAlign::Top),
         });
+        let label = t!("Open this window for each new layout");
+        let auto = form.check("auto", &label, self.drawing.open_for_new, Some(Msg::Auto));
+        form.push(auto);
         let problem = self.error.clone().or(self.request().err());
         form.push(line("problem", problem.unwrap_or_default()));
         form
@@ -791,5 +807,21 @@ mod tests {
         assert!((own.free().unwrap()[0] - 12.7).abs() < 1e-9);
         own.drawing.fresh.insert("A3".into());
         assert!((own.free().unwrap()[2] - 266.7).abs() < 1e-9, "it gets the page of a new one");
+    }
+
+    #[test]
+    fn the_buttons_say_what_they_do() {
+        let labels = |own: &State| {
+            let def = own.form().def;
+            (def.submit_label, def.cancel_label)
+        };
+        let mut all = drawing(vec![a_block()]);
+        all.layouts = vec![("A".into(), Some((297.0, 210.0)))];
+        let mut own = State::new(all.clone(), None, "");
+        assert_eq!(labels(&own), ("Create".into(), "Cancel".into()));
+        own.edit(Msg::Layout(Some("A".into())));
+        assert_eq!(labels(&own), ("Set up".into(), "Cancel".into()));
+        let own = State::greeting(all, "A");
+        assert_eq!(labels(&own), ("Set up".into(), "Skip".into()));
     }
 }

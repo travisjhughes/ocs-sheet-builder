@@ -13,6 +13,7 @@ use crate::document::Handle;
 use crate::drawing::Drawing;
 use crate::form::Form;
 use crate::manage::{self, ValuesRequest};
+use crate::page::{self, Present};
 use crate::place::{self, PlaceRequest};
 use crate::wizard::{self, BuildRequest};
 use crate::{library, settings, write};
@@ -91,6 +92,10 @@ impl Pane for place::State {
     fn take(&mut self, message: Self::Msg) -> Option<Job> {
         if message == place::Msg::Apply {
             return Some(Job::Place(Box::new(self.request().ok()?)));
+        }
+        // At once: the window can close without a sheet.
+        if let place::Msg::Auto(on) = &message {
+            settings::set_opens_for_new(*on);
         }
         self.edit(message);
         None
@@ -202,6 +207,7 @@ fn read(host: &dyn HostApi) -> Drawing {
     Drawing {
         files: library.as_deref().map_or(Vec::new(), library::files),
         library,
+        open_for_new: settings::opens_for_new(),
         ..Drawing::read(host.document())
     }
 }
@@ -211,7 +217,7 @@ fn say(host: &mut dyn HostApi, lines: &[String]) {
 }
 
 /// The layout on the screen.
-fn current(host: &dyn HostApi) -> String {
+pub fn current(host: &dyn HostApi) -> String {
     match host.system_variable("CTAB") {
         Some(HostSettingValue::Text(own)) => own,
         _ => String::new(),
@@ -220,6 +226,28 @@ fn current(host: &dyn HostApi) -> String {
 
 fn place_window(host: &dyn HostApi, block: Option<&str>) -> Window {
     Window::Place(place::State::new(read(host), block, &current(host)))
+}
+
+/// Opens the window for `layout`, which the user just made. It says nothing when
+/// it does not: nobody asked for it.
+///
+/// `touched` are the objects of the change. The first viewport is one of them
+/// when the user makes a layout. It is not when automation made the layout in
+/// the background and the user opens it later.
+pub fn greet(host: &mut dyn HostApi, waiting: &Waiting, layout: &str, touched: &[Handle]) {
+    if !settings::opens_for_new() {
+        return;
+    }
+    let document = host.document();
+    let new = page::layout(document, layout).is_some_and(|own| {
+        matches!(page::present(document, own), Present::First(first) if touched.contains(&first))
+            && page::is_bare(document, own, &[])
+    });
+    if !new || write::is_busy(host) || write::barrier(host).is_some() {
+        return;
+    }
+    let state = place::State::greeting(read(host), layout);
+    show(host, waiting, Window::Place(state));
 }
 
 /// Does `job` of `window` and returns the window to show next.

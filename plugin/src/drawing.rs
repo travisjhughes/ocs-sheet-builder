@@ -89,6 +89,8 @@ pub struct Drawing {
     pub library: Option<PathBuf>,
     /// The names of the drawings in the library folder.
     pub files: Vec<String>,
+    /// The switch of the user: the window opens for each new layout.
+    pub open_for_new: bool,
 }
 
 /// The parts of the title block `name` as `document` has it.
@@ -230,6 +232,7 @@ impl Drawing {
             inches: page::is_imperial(document) == Some(true),
             library: None,
             files: Vec::new(),
+            open_for_new: false,
         }
     }
 

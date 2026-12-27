@@ -14,6 +14,7 @@ mod frames;
 mod library;
 mod logo;
 mod manage;
+mod newcomer;
 mod page;
 mod paper;
 mod picture;
@@ -137,6 +138,15 @@ impl CadModule for Module {
 struct TitleBlocks {
     waiting: commands::Waiting,
     follower: Mutex<follow::Follower>,
+    newcomers: Mutex<newcomer::Newcomers>,
+}
+
+/// Looks at the layouts of the drawing in front, and tells for which one the
+/// window opens.
+fn look(newcomers: &mut newcomer::Newcomers, host: &dyn HostApi) -> Option<String> {
+    let layouts = page::layouts(host.document()).into_iter();
+    let layouts: Vec<_> = layouts.map(|own| (own.handle, own.name.clone())).collect();
+    newcomers.look(host.tab_id(), &layouts, &commands::current(host))
 }
 
 impl BuiltinPlugin for TitleBlocks {
@@ -150,6 +160,8 @@ impl BuiltinPlugin for TitleBlocks {
         let ours = commands::run(host, &self.waiting, cmd);
         if ours {
             self.follower.lock().unwrap_or_else(PoisonError::into_inner).look(host);
+            // Those of the plugin are finished already.
+            look(&mut self.newcomers.lock().unwrap_or_else(PoisonError::into_inner), host);
         }
         ours
     }
@@ -161,6 +173,20 @@ impl BuiltinPlugin for TitleBlocks {
     ) {
         let follower = self.follower.get_mut().unwrap_or_else(PoisonError::into_inner);
         follower.notified(host, &notification);
+        let newcomers = self.newcomers.get_mut().unwrap_or_else(PoisonError::into_inner);
+        match notification {
+            HostNotification::DocumentTabClosed { tab_id, .. } => newcomers.closed(tab_id),
+            HostNotification::DocumentChangedDelta { tab_id, mut added, modified, .. }
+                if tab_id == host.tab_id()
+                    && newcomers.asks(tab_id, &commands::current(host)) =>
+            {
+                if let Some(layout) = look(newcomers, host) {
+                    added.extend(modified);
+                    commands::greet(host, &self.waiting, &layout, &added);
+                }
+            }
+            _ => {}
+        }
     }
 }
 
