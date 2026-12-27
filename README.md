@@ -42,7 +42,7 @@ A cell can have a value, a fixed text, the logo, a table of revisions, or nothin
 
 **Change places with** and the **Move** buttons put a cell in another place.
 
-The logo is kept in the drawing. An SVG file becomes lines and filled areas, which plot sharp at any size. One with effects that lines cannot show, such as gradients, becomes a picture.
+The logo is kept in the drawing. An SVG file becomes lines and filled areas, which plot sharp at any size. One with effects that lines cannot show, such as gradients, becomes a picture. Links in an SVG to other files are not followed: a linked picture is left out, and the wizard tells you.
 
 ## Place it on a sheet
 
