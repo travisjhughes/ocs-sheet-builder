@@ -19,6 +19,7 @@ mod picture;
 mod place;
 mod preview;
 mod settings;
+mod strip;
 mod title_block;
 mod wizard;
 mod wizard_view;

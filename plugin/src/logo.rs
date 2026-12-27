@@ -12,6 +12,7 @@ use crate::document::EntityType;
 use resvg::usvg;
 
 use crate::picture;
+use crate::strip::strip;
 use crate::title_block::block::{Logo, Shape};
 
 const MOST_BYTES: u64 = 20 * 1024 * 1024;
@@ -273,6 +274,7 @@ fn as_picture(bytes: Vec<u8>, note: Option<String>) -> Result<LogoFile, String> 
     if w == 0 || h == 0 {
         return Err(t!("the picture is empty").into_owned());
     }
+    let bytes = strip(&bytes).ok_or_else(|| t!("the file is damaged").into_owned())?;
     let size = (f64::from(w), f64::from(h));
     let frame = picture::frame(
         &bytes,
