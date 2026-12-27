@@ -10,6 +10,7 @@ mod drawing;
 mod entry;
 mod follow;
 mod form;
+mod frames;
 mod library;
 mod logo;
 mod manage;
