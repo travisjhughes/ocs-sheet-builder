@@ -1,0 +1,21 @@
+[package]
+name = "ocs-title-block-builder"
+version = "0.1.0"
+edition = "2021"
+description = "Builds title blocks with borders, puts them on sheets and manages them, in Open CAD Studio."
+license = "GPL-3.0-only"
+
+[lib]
+# `rlib` makes `cargo test` build the library that the tests load.
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+ocs_plugin_api = { git = "https://github.com/HakanSeven12/OpenCADStudio", rev = "1e5892b3c35764f742a54d26e13349f3d1e25819", features = ["host"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+resvg = { version = "0.45", default-features = false, features = ["text", "system-fonts", "raster-images"] }
+
+[dev-dependencies]
+sha2 = "0.10"
+tempfile = "3"

@@ -1,0 +1,1062 @@
+//! Runs the plugin in a real, headless Open CAD Studio. `OCS_BIN` names the
+//! program; without it the tests are skipped.
+
+use ocs_plugin_api::host::document::io::dwg::DwgReader;
+use ocs_plugin_api::host::document::objects::ObjectType;
+use ocs_plugin_api::host::document::CadDocument;
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::time::{Duration, Instant};
+
+const ID: &str = "opencad.title_block_builder";
+
+struct Host {
+    child: Child,
+    input: Option<ChildStdin>,
+    output: BufReader<ChildStdout>,
+    dir: tempfile::TempDir,
+    requests: u32,
+}
+
+fn library() -> PathBuf {
+    let name = format!("{}ocs_title_block_builder{}", std::env::consts::DLL_PREFIX, std::env::consts::DLL_SUFFIX);
+    // Cargo puts the library for the tests beside the test program.
+    std::env::current_exe().unwrap().with_file_name(name)
+}
+
+impl Host {
+    fn start() -> Option<Host> {
+        let Some(bin) = std::env::var_os("OCS_BIN") else {
+            eprintln!("skipped: OCS_BIN is not set");
+            return None;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        // Never the plugin folder or the settings of the user.
+        let plugins = dir.path().join("plugins");
+        let own = plugins.join(ID);
+        std::fs::create_dir_all(&own).unwrap();
+        let library = library();
+        let name = library.file_name().unwrap().to_str().unwrap().to_owned();
+        std::fs::copy(&library, own.join(&name)).unwrap();
+        std::fs::copy(Path::new(env!("CARGO_MANIFEST_DIR")).join("plugin.toml"), own.join("plugin.toml")).unwrap();
+        let digest: String = Sha256::digest(std::fs::read(&library).unwrap()).iter().map(|b| format!("{b:02x}")).collect();
+        let lock = json!({"version": 1, "plugins": {ID: {"sha256": digest, "library": name}}});
+        std::fs::write(plugins.join("plugin.lock.json"), lock.to_string()).unwrap();
+        let mut child = Command::new(bin)
+            .arg("--serve")
+            .env("OCS_PLUGINS_DIR", &plugins)
+            .env("HOME", dir.path())
+            .env("APPDATA", dir.path())
+            .env("LOCALAPPDATA", dir.path())
+            .env("XDG_CONFIG_HOME", dir.path())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .unwrap();
+        let input = child.stdin.take();
+        let output = BufReader::new(child.stdout.take().unwrap());
+        let mut host = Host { child, input, output, dir, requests: 0 };
+        let ready = host.answer();
+        assert_eq!(ready["ok"], true, "{ready}");
+        host.fresh();
+        Some(host)
+    }
+
+    /// A new drawing in millimetres.
+    fn fresh(&mut self) {
+        self.op(json!({"op": "new"}));
+        self.run("INSUNITS 4");
+    }
+
+    fn answer(&mut self) -> Value {
+        let mut line = String::new();
+        self.output.read_line(&mut line).unwrap();
+        serde_json::from_str(&line).unwrap_or_else(|e| panic!("{e}: {line:?}"))
+    }
+
+    fn op(&mut self, request: Value) -> Value {
+        writeln!(self.input.as_mut().unwrap(), "{request}").unwrap();
+        self.answer()
+    }
+
+    /// A request that changes something, in its envelope.
+    fn act(&mut self, mut request: Value) -> Value {
+        let state = self.op(json!({"protocol": 1, "op": "state"}));
+        self.requests += 1;
+        request["protocol"] = json!(1);
+        request["request_id"] = json!(format!("test-{}", self.requests));
+        request["document_id"] = state["document_id"].clone();
+        self.op(request)
+    }
+
+    /// Runs a command, which must not fail.
+    fn run(&mut self, line: &str) -> Value {
+        self.act(json!({"op": "run", "cmd": line}))
+    }
+
+    /// The window of the plugin; null when none is open.
+    fn window(&mut self) -> Value {
+        self.op(json!({"protocol": 1, "op": "state"}))["plugin_dialog"].clone()
+    }
+
+    fn send(&mut self, value: &str) -> Value {
+        self.act(json!({"op": "action", "name": "plugin_dialog", "value": value}))
+    }
+
+    /// Sets controls and presses buttons: `id=value`, `button=id`, `submit`.
+    fn all(&mut self, values: &[&str]) {
+        for value in values {
+            let answer = self.send(value);
+            assert!(answer["error"].is_null(), "{value}: {}", answer["error"]);
+        }
+    }
+
+    /// What control `id` of the window shows.
+    fn shown(&mut self, id: &str) -> String {
+        fn find(values: &Value, id: &str) -> Option<Value> {
+            let own = values.as_object()?;
+            own.get(id).cloned().or_else(|| own.values().find_map(|own| find(&own["Fields"], id)))
+        }
+        let window = self.window();
+        let own = find(&window["values"], id).unwrap_or_else(|| panic!("no {id}: {}", window["values"]));
+        let text = own["Text"].as_str().or(own["Choice"]["text"].as_str());
+        text.map_or_else(|| own.to_string(), str::to_string)
+    }
+
+    fn title(&mut self) -> String {
+        self.window()["title"].as_str().unwrap_or_default().to_string()
+    }
+
+    /// What the window says is missing.
+    fn problem(&mut self) -> String {
+        self.shown("problem")
+    }
+
+    /// Finishes a title block with these changes, without going to a sheet.
+    fn build(&mut self, name: &str, changes: &[&str]) {
+        self.run("TITLEBLOCK");
+        self.all(changes);
+        self.all(&["button=step_4", &format!("name={name}"), "place=0", "submit"]);
+        assert!(self.window().is_null(), "{}", self.window()["values"]);
+    }
+
+    /// Puts block `name` on a new sheet.
+    fn put(&mut self, block: &str, sheet: &str, values: &[&str]) {
+        self.run("TITLEBLOCKPLACE");
+        self.all(&[&format!("block={block}"), "sheet=New sheet", &format!("name={sheet}")]);
+        self.all(values);
+        self.all(&["submit"]);
+        assert!(self.window().is_null(), "{}", self.window()["values"]);
+    }
+
+    /// Opens the wizard for a change, at the cells.
+    fn change(&mut self, name: &str) {
+        self.run("TITLEBLOCKMANAGE");
+        self.all(&[&format!("design={name}")]);
+        assert_eq!(self.title(), "Title block");
+        self.all(&["button=step_2"]);
+    }
+
+    /// Chooses the cell with this label.
+    fn cell(&mut self, label: &str) {
+        self.pick("cell", label);
+    }
+
+    /// Chooses a cell in list `id`. The names have the number of the cell.
+    fn pick(&mut self, id: &str, label: &str) {
+        let window = self.window().to_string();
+        let end = format!(". {label}\"");
+        let at = window.find(&end).unwrap_or_else(|| panic!("no cell {label}"));
+        let start = window[..at].rfind('"').unwrap() + 1;
+        let name = window[start..at + end.len() - 1].to_string();
+        self.all(&[&format!("{id}={name}")]);
+    }
+
+    fn finish(&mut self) {
+        self.all(&["button=step_4", "submit"]);
+        assert!(self.window().is_null(), "{}", self.window()["values"]);
+    }
+
+    fn cancel(&mut self) {
+        self.all(&["cancel"]);
+        assert!(self.window().is_null());
+    }
+
+    fn query(&mut self, kind: &str) -> Vec<Value> {
+        let all = self.op(json!({"op": "query", "detail": "full", "type": kind, "limit": 1000}));
+        all["entities"].as_array().unwrap_or_else(|| panic!("{all}")).clone()
+    }
+
+    /// How many objects the drawing holds.
+    fn total(&mut self) -> u64 {
+        let all = self.op(json!({"op": "query", "limit": 1}));
+        all["total"].as_u64().or(all["count"].as_u64()).unwrap_or_else(|| panic!("{all}"))
+    }
+
+    fn layouts(&mut self) -> Vec<Value> {
+        self.op(json!({"protocol": 1, "op": "layouts"}))["layouts"].as_array().unwrap().clone()
+    }
+
+    /// The title block on layout `sheet`, by the value of its sheet cell.
+    fn insert(&mut self, sheet: &str) -> Value {
+        let all = self.query("Insert");
+        let own = all.iter().find(|own| own["attributes"]["SHEET"] == sheet);
+        own.unwrap_or_else(|| panic!("nothing on {sheet}: {all:?}")).clone()
+    }
+
+    fn value(&mut self, sheet: &str, tag: &str) -> String {
+        let own = self.insert(sheet)["attributes"][tag].clone();
+        own.as_str().unwrap_or("(none)").to_string()
+    }
+
+    /// The viewports of `sheet` without the one of the sheet itself.
+    fn views(&mut self, sheet: &str) -> Vec<Value> {
+        let owner = self.insert(sheet)["owner"].clone();
+        let mut all = self.query("Viewport");
+        all.retain(|own| own["owner"] == owner && own["properties"]["id"] != 1);
+        all
+    }
+
+    fn set(&mut self, handle: &Value, updates: &[(&str, Value)]) {
+        let updates: Vec<_> =
+            updates.iter().map(|(path, value)| json!({"path": path, "value": value})).collect();
+        let answer = self.act(json!({"op": "set_properties", "collection": "entities", "handle": handle, "updates": updates}));
+        assert_eq!(answer["ok"], true, "{answer}");
+    }
+
+    /// Gives a viewport the scale 1:`ratio`, and waits for the plugin.
+    fn scale(&mut self, view: &Value, ratio: f64) {
+        let height = view["properties"]["height"].as_f64().unwrap();
+        self.set(&view["handle"], &[
+            ("/view_height", json!(height * ratio)),
+            ("/custom_scale", json!(1.0 / ratio)),
+        ]);
+        self.settle();
+    }
+
+    fn settle(&mut self) {
+        let done = self.op(json!({"op": "plugin_wait", "quiet_ms": 200, "timeout_ms": 5000}));
+        assert_eq!(done["ok"], true, "{done}");
+    }
+
+    fn line(&mut self, to: [f64; 2]) {
+        self.act(json!({"op": "entities_create", "layout": "Model", "entities": [{"type": "Line", "start": [0, 0], "end": to}]}));
+    }
+
+    fn undo(&mut self) {
+        assert_eq!(self.act(json!({"op": "undo"}))["ok"], true);
+        self.settle();
+    }
+
+    fn file(&self, name: &str) -> PathBuf {
+        self.dir.path().join(name)
+    }
+
+    fn page(&mut self, layout: &str) -> Value {
+        let all = self.op(json!({"protocol": 1, "op": "page_setup_get", "layout": layout}));
+        all["page_setup"].clone()
+    }
+
+    /// The drawing as another program reads it.
+    fn saved(&mut self) -> CadDocument {
+        let file = self.file("saved.dwg");
+        assert_eq!(self.act(json!({"op": "save", "path": file}))["ok"], true);
+        DwgReader::from_file(&file).unwrap().read().unwrap()
+    }
+
+    fn reopen(&mut self, name: &str) {
+        let path = self.file(name);
+        let saved = self.act(json!({"op": "save", "path": path}));
+        assert_eq!(saved["ok"], true, "{saved}");
+        let opened = self.act(json!({"op": "open", "path": path}));
+        assert_eq!(opened["ok"], true, "{opened}");
+        self.settle();
+    }
+}
+
+impl Drop for Host {
+    fn drop(&mut self) {
+        self.input.take();
+        let end = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < end {
+            if matches!(self.child.try_wait(), Ok(Some(_))) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+#[test]
+fn a_beginner_goes_from_the_wizard_to_a_filled_sheet() {
+    let Some(mut host) = Host::start() else { return };
+    host.run("TITLEBLOCK");
+    for _ in 0..4 {
+        host.all(&["submit"]);
+    }
+    host.all(&["name=Büro A", "submit"]);
+    assert_eq!(host.title(), "Place a title block");
+    host.all(&["name=S-01", "shared_0=Tower", "value_TITLE_1=50% \"plan\" of it", "submit"]);
+    assert!(host.window().is_null());
+    let own = host.insert("S-01");
+    assert_eq!(own["block"], "Büro A");
+    assert_eq!(own["layer"], "TITLEBLOCK");
+    assert_eq!(own["attributes"]["PROJECT"], "Tower");
+    assert_eq!(own["attributes"]["TITLE_1"], "50% \"plan\" of it");
+    assert_eq!(own["bounds"]["max"], json!([410.0, 287.0, 0.0]));
+    assert_eq!(host.views("S-01").len(), 1);
+    // An empty drawing has a view that can move.
+    assert_eq!(host.views("S-01")[0]["properties"]["status"]["locked"], false);
+    // The sheet is one undo step, and the block is another.
+    host.undo();
+    assert!(host.query("Insert").is_empty());
+    assert_eq!(host.layouts().len(), 2);
+    assert!(!host.query("Attribute Definition").is_empty());
+    host.undo();
+    assert_eq!(host.total(), 0);
+    assert!(host.query("Attribute Definition").is_empty());
+}
+
+#[test]
+fn cancel_changes_nothing() {
+    let Some(mut host) = Host::start() else { return };
+    host.run("TITLEBLOCK");
+    host.all(&["button=step_1", "button=corner_block", "button=step_2", "button=add"]);
+    host.cancel();
+    host.run("TITLEBLOCKMANAGE");
+    host.cancel();
+    assert_eq!(host.total(), 0);
+    assert!(host.query("Attribute Definition").is_empty());
+}
+
+#[test]
+fn sheets_keep_every_value_through_a_design_change_in_one_step() {
+    let Some(mut host) = Host::start() else { return };
+    host.build("Title Büro (1)", &[]);
+    for sheet in ["S-01", "S-02", "S-03"] {
+        let drawn = format!("value_DRAWN={sheet}");
+        host.put("Title Büro (1)", sheet, &[&drawn, "value_TITLE_1=Plan", "value_TITLE_2=Level"]);
+    }
+    host.change("Title Büro (1)");
+    // The cell gets another name, another place and another size.
+    host.cell("DRAWN BY");
+    host.all(&["more=1", "tag=author"]);
+    host.pick("swap", "SHEET");
+    host.all(&["button=step_1", "area_height=45"]);
+    host.finish();
+    let total = host.total();
+    for sheet in ["S-01", "S-02", "S-03"] {
+        assert_eq!(host.value(sheet, "AUTHOR"), sheet);
+        assert_eq!(host.value(sheet, "TITLE_2"), "Level");
+        assert_eq!(host.value(sheet, "DRAWN"), "(none)");
+    }
+    host.undo();
+    assert_eq!(host.value("S-03", "DRAWN"), "S-03");
+    assert_eq!(host.value("S-03", "AUTHOR"), "(none)");
+    assert_eq!(host.total(), total);
+}
+
+#[test]
+fn a_removed_cell_with_values_asks_first() {
+    let Some(mut host) = Host::start() else { return };
+    host.build("Company", &[]);
+    host.put("Company", "S-01", &["value_DRAWN=TH"]);
+    host.change("Company");
+    host.cell("CHECKED BY");
+    host.all(&["button=remove", "button=step_4"]);
+    assert_eq!(host.problem(), "", "it is empty on every sheet");
+    host.all(&["button=step_2"]);
+    host.cell("DRAWN BY");
+    host.all(&["button=remove", "button=step_4", "submit"]);
+    assert!(host.problem().contains("Confirm"), "{}", host.problem());
+    host.all(&["accept_loss=1", "submit"]);
+    assert!(host.window().is_null());
+    assert_eq!(host.value("S-01", "DRAWN"), "(none)");
+}
+
+#[test]
+fn values_that_become_shared_are_chosen_and_then_follow_the_property() {
+    let Some(mut host) = Host::start() else { return };
+    host.build("Company", &[]);
+    host.put("Company", "S-01", &["value_DRAWN=Ann"]);
+    host.put("Company", "S-02", &["value_DRAWN=Bob"]);
+    host.change("Company");
+    host.cell("DRAWN BY");
+    host.all(&["source=Same on every sheet", "property=Author", "button=step_4"]);
+    assert!(host.problem().contains("Choose the value"), "{}", host.problem());
+    host.all(&["join_0=Bob", "submit"]);
+    assert!(host.window().is_null());
+    for sheet in ["S-01", "S-02"] {
+        assert_eq!(host.value(sheet, "DRAWN"), "Bob");
+    }
+    host.run("TITLEBLOCKMANAGE");
+    assert_eq!(host.shown("shared_2"), "Bob");
+    host.all(&["shared_2=Cleo", "submit"]);
+    assert_eq!(host.shown("notice"), "The values are saved.");
+    host.cancel();
+    assert_eq!(host.value("S-01", "DRAWN"), "Cleo");
+    // And back: each sheet keeps what it shows, and the property lets it be.
+    host.change("Company");
+    host.cell("DRAWN BY");
+    host.all(&["source=Different on each sheet"]);
+    host.finish();
+    host.run("TITLEBLOCKMANAGE");
+    host.all(&["shared_0=Tower", "button=page_sheets"]);
+    host.cancel();
+    assert_eq!(host.value("S-01", "DRAWN"), "Cleo");
+}
+
+#[test]
+fn the_values_of_sheets_are_saved_in_one_step() {
+    let Some(mut host) = Host::start() else { return };
+    host.build("Company", &[]);
+    host.put("Company", "S-01", &[]);
+    host.put("Company", "S-02", &[]);
+    host.run("TITLEBLOCKMANAGE");
+    host.all(&["button=page_sheets"]);
+    // Sheet, title in two lines, drawn, checked, date, scale.
+    host.all(&["sheets_0=0,3,Ann", "sheets_0=1,3,Bob", "sheets_0=0,1,50% plan of it", "submit"]);
+    assert_eq!(host.shown("notice"), "The values are saved.");
+    host.cancel();
+    assert_eq!(host.value("S-01", "TITLE_1"), "50% plan of it");
+    assert_eq!((host.value("S-01", "DRAWN"), host.value("S-02", "DRAWN")), ("Ann".into(), "Bob".into()));
+    host.undo();
+    assert_eq!((host.value("S-01", "DRAWN"), host.value("S-02", "DRAWN")), Default::default());
+}
+
+#[test]
+fn a_revision_goes_on_the_picked_sheets_and_says_when_one_goes() {
+    let Some(mut host) = Host::start() else { return };
+    host.build("Company", &[]);
+    host.put("Company", "S-01", &[]);
+    host.put("Company", "S-02", &[]);
+    host.run("TITLEBLOCKMANAGE");
+    host.all(&["button=page_revisions"]);
+    for no in ["A", "B", "C", "D"] {
+        host.all(&[&format!("revision_0={no}")]);
+        assert_eq!(host.shown("full").is_empty(), no != "D");
+        host.all(&["button=add_revision"]);
+        assert!(host.shown("notice").contains("Revision added"), "{}", host.shown("notice"));
+        // A second click must not add it again.
+        assert_eq!(host.shown("revision_0"), "");
+        if no == "A" {
+            host.all(&["picked=1"]);
+        }
+    }
+    host.cancel();
+    let numbers = |host: &mut Host, sheet: &str| [1, 2, 3].map(|row| host.value(sheet, &format!("REV{row}_NO")));
+    assert_eq!(numbers(&mut host, "S-01"), ["B", "C", "D"]);
+    assert_eq!(numbers(&mut host, "S-02"), ["A", "", ""]);
+}
+
+#[test]
+fn the_scale_follows_its_viewport_in_the_same_undo_step() {
+    let Some(mut host) = Host::start() else { return };
+    host.line([10_000.0, 5_000.0]);
+    host.build("Company", &[]);
+    host.put("Company", "S-01", &[]);
+    let first = host.value("S-01", "SCALE");
+    assert!(first.starts_with("1:") && first != "1:1", "{first}");
+    let view = host.views("S-01").remove(0);
+    assert_eq!(view["properties"]["status"]["locked"], true);
+    host.scale(&view, 73.0);
+    assert_eq!(host.value("S-01", "SCALE"), "1:73");
+    host.undo();
+    assert_eq!(host.value("S-01", "SCALE"), first, "one undo step");
+    // A scale that somebody typed stays, and the window tells of it.
+    let insert = host.insert("S-01");
+    let at = insert["properties"]["attributes"].as_array().unwrap().iter().position(|own| own["tag"] == "SCALE");
+    host.set(&insert["handle"], &[(&format!("/attributes/{}/value", at.unwrap()), json!("1:99"))]);
+    host.scale(&view, 20.0);
+    assert_eq!(host.value("S-01", "SCALE"), "1:99");
+    host.run("TITLEBLOCKMANAGE");
+    host.all(&["button=page_sheets"]);
+    assert!(host.window()["values"]["sheets_0"].to_string().contains("Shows 1:99, is 1:20"));
+    host.all(&["button=scales"]);
+    assert_eq!(host.shown("notice"), "Corrected scales: 1");
+    host.cancel();
+    assert_eq!(host.value("S-01", "SCALE"), "1:20");
+    // Without a viewport there is no scale.
+    let gone = host.act(json!({"op": "entities_delete", "handles": [view["handle"]]}));
+    assert_eq!(gone["result"]["erased"], 1, "{gone}");
+    host.settle();
+    assert_eq!(host.value("S-01", "SCALE"), "NTS");
+}
+
+#[test]
+fn a_drawing_that_is_opened_follows_its_viewports_too() {
+    let Some(mut host) = Host::start() else { return };
+    host.line([10_000.0, 5_000.0]);
+    host.build("Company", &[]);
+    host.put("Company", "S-01", &[]);
+    host.reopen("a.dwg");
+    let view = host.views("S-01").remove(0);
+    host.scale(&view, 73.0);
+    assert_eq!(host.value("S-01", "SCALE"), "1:73");
+}
+
+#[test]
+fn a_new_title_block_on_a_sheet_takes_the_values_and_gives_its_page() {
+    let Some(mut host) = Host::start() else { return };
+    host.build("One", &[]);
+    host.put("One", "S-01", &["value_DRAWN=TH"]);
+    host.build("Two", &["button=turn", "button=step_1", "button=corner_block"]);
+    host.run("TITLEBLOCKPLACE");
+    host.all(&["block=Two", "sheet=S-01"]);
+    assert_eq!(host.shown("value_DRAWN"), "TH");
+    host.all(&["page=1", "submit"]);
+    assert!(host.window().is_null());
+    assert_eq!(host.query("Insert").len(), 1);
+    assert_eq!(host.insert("S-01")["block"], "Two");
+    assert_eq!(host.value("S-01", "DRAWN"), "TH");
+    assert_eq!(host.views("S-01").len(), 1);
+    assert_eq!(host.insert("S-01")["bounds"]["max"], json!([287.0, 410.0, 0.0]));
+    let page = host.page("S-01");
+    assert_eq!((page["orientation"].as_str(), page["paper_height_mm"].as_f64()), (Some("portrait"), Some(420.0)));
+}
+
+#[test]
+fn an_inch_block_has_its_size_on_a_page_in_millimetres() {
+    let Some(mut host) = Host::start() else { return };
+    host.build("Inch", &["paper=ANSI D (22.00 × 34.00 in)", "right=25.4mm"]);
+    host.put("Inch", "S-01", &[]);
+    let own = host.insert("S-01");
+    let right = own["bounds"]["max"][0].as_f64().unwrap();
+    assert!((right - 33.0 * 25.4).abs() < 0.01, "{right}");
+}
+
+#[test]
+fn a_long_value_gets_narrower_and_then_is_told() {
+    let Some(mut host) = Host::start() else { return };
+    host.build("Company", &[]);
+    host.put("Company", "S-01", &["value_DRAWN=TH"]);
+    let width = |host: &mut Host| {
+        let own = host.insert("S-01")["properties"]["attributes"].clone();
+        let own = own.as_array().unwrap().iter().find(|own| own["tag"] == "DRAWN").cloned();
+        own.unwrap()["width_factor"].as_f64().unwrap()
+    };
+    assert_eq!(width(&mut host), 1.0);
+    let mut narrower = false;
+    for n in (6..40).step_by(2) {
+        host.run("TITLEBLOCKMANAGE");
+        host.all(&["button=page_sheets"]);
+        host.all(&[&format!("sheets_0=0,3,{}", "M".repeat(n)), "submit"]);
+        let told = host.shown("notice").contains("S-01");
+        host.cancel();
+        let factor = width(&mut host);
+        narrower |= factor < 1.0 && factor > 0.7 && !told;
+        if told {
+            assert_eq!(factor, 0.7);
+            assert!(narrower, "it was told before it was made narrower");
+            return;
+        }
+    }
+    panic!("40 letters fit");
+}
+
+#[test]
+fn the_library_keeps_a_title_block_and_the_drawing_stays_as_it_is() {
+    let Some(mut host) = Host::start() else { return };
+    let folder = host.file("Büro 1");
+    std::fs::create_dir(&folder).unwrap();
+    host.run("TITLEBLOCK");
+    host.all(&["button=step_4", "name=Company", "to_drawing=0", "to_library=1"]);
+    assert!(host.problem().contains("folder"), "{}", host.problem());
+    host.all(&[&format!("folder={}", folder.display()), "submit"]);
+    assert!(host.window().is_null(), "{}", host.window()["values"]);
+    assert_eq!(host.total(), 0);
+    assert!(host.query("Attribute Definition").is_empty());
+    let file = folder.join("Company.dwg");
+    assert!(file.is_file());
+    assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 1);
+    // Another drawing takes it from there. The folder is remembered.
+    host.fresh();
+    host.put("Library: \"Company\"", "S-01", &["shared_0=Tower"]);
+    assert_eq!(host.value("S-01", "PROJECT"), "Tower");
+    // The same one again is no clash.
+    host.put("Library: \"Company\"", "S-02", &[]);
+    // A file with its name is asked for.
+    host.run("TITLEBLOCK");
+    host.all(&["start=Library: \"Company\"", "button=step_1", "area_height=45", "button=step_4"]);
+    host.all(&["name=Company", "to_drawing=0", "to_library=1"]);
+    assert!(host.problem().contains("has a file"), "{}", host.problem());
+    host.all(&["replace=1", "submit"]);
+    assert!(host.window().is_null());
+    // The drawing has another edition of it now.
+    host.run("TITLEBLOCKPLACE");
+    host.all(&["block=Library: \"Company\"", "sheet=S-02"]);
+    assert!(host.problem().contains("Choose what to do"), "{}", host.problem());
+    host.all(&["clash=Replace it on all sheets", "submit"]);
+    assert!(host.window().is_null(), "{}", host.window()["values"]);
+    assert_eq!(host.value("S-01", "PROJECT"), "Tower");
+    assert_eq!(host.query("Insert").len(), 2);
+    // The open drawing is not written over.
+    let opened = host.act(json!({"op": "open", "path": file}));
+    assert_eq!(opened["ok"], true);
+    let before = std::fs::read(&file).unwrap();
+    host.run("TITLEBLOCK");
+    host.all(&["button=step_4", "name=Company", "to_drawing=0", "to_library=1", "replace=1", "submit"]);
+    assert_eq!(host.problem(), "Cannot write to the current drawing file.");
+    assert_eq!(std::fs::read(&file).unwrap(), before);
+}
+
+#[test]
+fn a_file_from_the_library_goes_in_with_the_insert_command() {
+    let Some(mut host) = Host::start() else { return };
+    let folder = host.file("lib");
+    std::fs::create_dir(&folder).unwrap();
+    host.run("TITLEBLOCK");
+    host.all(&["button=step_4", "name=Company", "to_drawing=0", "to_library=1"]);
+    host.all(&[&format!("folder={}", folder.display()), "submit"]);
+    host.fresh();
+    host.run(&format!("-INSERT \"{}\" 0,0 1 1 0", folder.join("Company.dwg").display()));
+    let all = host.query("Insert");
+    // The values that are filled in are.
+    assert_eq!(all[0]["attributes"]["SHEET"], "Model");
+    // And the windows know it.
+    host.put("Company", "S-01", &[]);
+}
+
+#[test]
+fn a_file_that_is_no_title_block_says_so() {
+    let Some(mut host) = Host::start() else { return };
+    let folder = host.file("lib");
+    std::fs::create_dir(&folder).unwrap();
+    host.line([1.0, 1.0]);
+    host.act(json!({"op": "save", "path": folder.join("plain.dwg")}));
+    std::fs::write(folder.join("bad.dwg"), b"AC1032 nothing").unwrap();
+    host.run("TITLEBLOCK");
+    host.all(&["button=step_4", "to_library=1", &format!("folder={}", folder.display()), "button=step_0"]);
+    for (name, words) in [("plain", "was not made with"), ("bad", "Cannot read")] {
+        host.all(&[&format!("start=Library: \"{name}\"")]);
+        assert!(host.problem().contains(words), "{}", host.problem());
+        assert_eq!(host.shown("start"), "New title block");
+    }
+}
+
+#[test]
+fn a_saved_drawing_opens_with_its_title_blocks() {
+    for name in ["a.dwg", "a.dxf"] {
+        let Some(mut host) = Host::start() else { return };
+        host.line([10_000.0, 5_000.0]);
+        host.build("Company", &[]);
+        host.put("Company", "S-01", &["value_DRAWN=TH", "shared_0=Tower"]);
+        let before = (host.insert("S-01")["bounds"].clone(), host.value("S-01", "SCALE"));
+        host.reopen(name);
+        assert_eq!(host.value("S-01", "DRAWN"), "TH");
+        assert_eq!((host.insert("S-01")["bounds"].clone(), host.value("S-01", "SCALE")), before);
+        // The values still come from their fields, and the design is there.
+        host.run("TITLEBLOCKMANAGE");
+        assert_eq!(host.shown("shared_0"), "Tower");
+        host.all(&["shared_0=Bridge", "submit", "design=Company", "button=step_4"]);
+        assert!(!host.window().to_string().contains("without the wizard"), "{name}");
+        host.cancel();
+        assert_eq!(host.value("S-01", "PROJECT"), "Bridge", "{name}");
+    }
+}
+
+#[test]
+fn what_cannot_change_now_says_why() {
+    let Some(mut host) = Host::start() else { return };
+    host.build("Company", &[]);
+    host.run("SCRIPTCOMMANDS 0");
+    host.run("TITLEBLOCK");
+    assert!(host.window().is_null());
+    host.run("SCRIPTCOMMANDS 1");
+    host.run("TITLEBLOCK");
+    assert!(!host.window().is_null());
+    host.cancel();
+    host.run("-LAYER LOCK TITLEBLOCK ");
+    host.run("TITLEBLOCKPLACE");
+    assert!(host.window().is_null());
+    host.run("-LAYER UNLOCK TITLEBLOCK ");
+    host.run("TITLEBLOCKPLACE");
+    assert!(!host.window().is_null());
+    host.cancel();
+    host.run("-BEDIT Company");
+    host.run("TITLEBLOCK");
+    assert!(host.window().is_null());
+}
+
+#[test]
+fn a_logo_stays_with_the_block() {
+    let Some(mut host) = Host::start() else { return };
+    let svg = host.file("logo büro.svg");
+    std::fs::write(&svg, r##"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"><rect width="40" height="20" fill="#cc0000"/><circle cx="10" cy="10" r="5" fill="white"/></svg>"##).unwrap();
+    let png = host.file("logo.png");
+    image::RgbImage::from_pixel(80, 40, image::Rgb([220, 30, 30])).save(&png).unwrap();
+    host.run("TITLEBLOCK");
+    host.all(&["button=step_3", "logo=/no/such/file.png"]);
+    assert!(!host.window().to_string().contains("The title block has a logo"));
+    host.all(&[&format!("logo={}", svg.display()), "button=step_4", "name=Lines", "submit"]);
+    host.all(&["name=S-01", "submit"]);
+    host.build("Picture", &["button=step_3", &format!("logo={}", png.display())]);
+    host.put("Picture", "S-02", &[]);
+    host.reopen("a.dwg");
+    assert_eq!(host.query("Hatch").len(), 2);
+    assert_eq!(host.query("Ole2Frame").len(), 1);
+    for name in ["Lines", "Picture"] {
+        host.change(name);
+        host.all(&["button=step_3"]);
+        assert!(host.window().to_string().contains("The title block has a logo"), "{name}");
+        host.finish();
+    }
+    assert_eq!(host.query("Hatch").len(), 2);
+    assert_eq!(host.query("Ole2Frame").len(), 1);
+}
+
+#[test]
+fn a_new_sheet_shows_a_model_that_is_larger_than_the_listed_scales() {
+    let Some(mut host) = Host::start() else { return };
+    host.line([123_456_789.0, 1_000.0]);
+    host.build("Company", &[]);
+    host.put("Company", "S-01", &[]);
+    let own = host.views("S-01")[0]["properties"].clone();
+    let number = |name: &str| own[name].as_f64().unwrap();
+    assert!(number("width") * number("view_height") / number("height") >= 123_456_789.0);
+    assert_eq!(own["status"]["locked"], true);
+}
+
+#[test]
+fn a_sheet_in_inches_has_a_scale_of_its_list() {
+    let Some(mut host) = Host::start() else { return };
+    host.run("INSUNITS 1");
+    host.run("MEASUREMENT 0");
+    host.line([600.0, 300.0]);
+    host.build("Company", &[]);
+    host.put("Company", "S-01", &[]);
+    let scale = host.value("S-01", "SCALE");
+    assert!(scale.contains('"'), "{scale}");
+}
+
+#[test]
+fn a_name_in_other_capitals_is_the_same_block() {
+    let Some(mut host) = Host::start() else { return };
+    host.build("BÜRO", &[]);
+    host.run("TITLEBLOCK");
+    host.all(&["button=step_4", "name=Büro"]);
+    assert!(host.problem().contains("Use another name"), "{}", host.problem());
+}
+
+#[test]
+fn a_title_block_in_the_model_follows_a_change() {
+    let Some(mut host) = Host::start() else { return };
+    host.build("Company", &[]);
+    host.run("-INSERT Company 0,0 1 1 0");
+    let own = host.query("Insert").remove(0);
+    let at = own["properties"]["attributes"].as_array().unwrap().iter().position(|own| own["tag"] == "DRAWN");
+    host.set(&own["handle"], &[(&format!("/attributes/{}/value", at.unwrap()), json!("TH"))]);
+    host.change("Company");
+    host.cell("DRAWN BY");
+    host.all(&["more=1", "tag=AUTHOR"]);
+    host.finish();
+    assert_eq!(host.query("Insert")[0]["attributes"]["AUTHOR"], "TH");
+}
+
+#[test]
+fn a_change_of_the_design_waits_for_unsaved_values() {
+    let Some(mut host) = Host::start() else { return };
+    host.build("Company", &[]);
+    host.put("Company", "S-01", &[]);
+    host.run("TITLEBLOCKMANAGE");
+    host.all(&["shared_0=Tower", "design=Company"]);
+    assert_eq!(host.title(), "Manage title blocks");
+    assert_eq!(host.shown("notice"), "Save the values first.");
+    assert_eq!(host.shown("shared_0"), "Tower");
+    host.all(&["submit", "design=Company"]);
+    assert_eq!(host.title(), "Title block");
+}
+
+#[test]
+fn a_shared_value_finds_its_property_in_any_spelling() {
+    let Some(mut host) = Host::start() else { return };
+    host.run("TITLEBLOCK");
+    host.all(&["button=step_2"]);
+    host.cell("PROJECT");
+    host.all(&["property= Jöb "]);
+    host.all(&["button=step_4", "name=One", "place=0", "submit"]);
+    host.put("One", "S-01", &["shared_0=Bridge"]);
+    assert_eq!(host.value("S-01", "PROJECT"), "Bridge");
+    host.run("TITLEBLOCK");
+    host.all(&["button=step_2"]);
+    host.cell("PROJECT");
+    host.all(&["property=JÖB"]);
+    host.all(&["button=step_4", "name=Two", "place=0", "submit"]);
+    host.put("Two", "S-02", &[]);
+    assert_eq!(host.value("S-02", "PROJECT"), "Bridge");
+}
+
+#[test]
+fn the_file_name_comes_without_its_folder() {
+    let Some(mut host) = Host::start() else { return };
+    host.run("TITLEBLOCK");
+    host.all(&["button=step_2"]);
+    host.cell("DRAWN BY");
+    host.all(&["source=Filled in: name of the file", "button=step_4", "name=Company", "place=0", "submit"]);
+    host.put("Company", "S-01", &[]);
+    host.reopen("House.dwg");
+    host.run("REGEN");
+    assert_eq!(host.value("S-01", "DRAWN"), "House.dwg");
+}
+
+#[test]
+fn a_new_value_gets_its_short_name_from_its_label() {
+    let Some(mut host) = Host::start() else { return };
+    host.run("TITLEBLOCK");
+    host.all(&["button=step_2"]);
+    host.cell("CHECKED BY");
+    host.all(&["button=add", "kind=Value", "more=1", "label=Job no."]);
+    assert_eq!(host.shown("tag"), "JOB_NO");
+    // A name that is taken counts up.
+    host.all(&["label=Drawn"]);
+    assert_eq!(host.shown("tag"), "DRAWN_2");
+    // A label of a cell that is there does not change its name.
+    host.cell("CLIENT");
+    host.all(&["more=1", "label=Customer"]);
+    assert_eq!(host.shown("tag"), "CLIENT");
+}
+
+#[test]
+fn a_wrong_number_keeps_the_last_good_one_and_stops_the_step() {
+    let Some(mut host) = Host::start() else { return };
+    host.run("TITLEBLOCK");
+    // The step does not change, and the window says why.
+    for bad in ["2x", "400"] {
+        host.all(&[&format!("left={bad}"), "submit"]);
+        assert_eq!(host.shown("left"), bad);
+        assert!(!host.problem().is_empty(), "{bad}");
+    }
+    host.all(&["left=25"]);
+    assert_eq!(host.problem(), "");
+    host.all(&["submit"]);
+    assert!(host.window()["values"].to_string().contains("area_height"));
+}
+
+#[test]
+fn a_sheet_keeps_no_fields_of_its_old_title_block() {
+    let Some(mut host) = Host::start() else { return };
+    host.build("One", &[]);
+    host.put("One", "S-01", &[]);
+    host.build("Two", &["button=turn"]);
+    let fields = |host: &mut Host| {
+        let own = host.saved();
+        own.objects.values().filter(|own| matches!(own, ObjectType::Field(_))).count()
+    };
+    let before = fields(&mut host);
+    for _ in 0..2 {
+        for block in ["Two", "One"] {
+            host.run("TITLEBLOCKPLACE");
+            host.all(&[&format!("block={block}"), "sheet=S-01", "submit"]);
+            assert!(host.window().is_null());
+        }
+    }
+    assert_eq!(fields(&mut host), before);
+}
+
+#[test]
+fn a_library_title_block_of_someone_else_never_moves_a_value() {
+    let Some(mut host) = Host::start() else { return };
+    let folder = host.file("lib");
+    std::fs::create_dir(&folder).unwrap();
+    // Theirs has the same name, and other values in the same cells.
+    host.run("TITLEBLOCK");
+    host.all(&["button=step_2"]);
+    host.cell("DRAWN BY");
+    host.all(&["more=1", "tag=OTHER"]);
+    host.cell("CHECKED BY");
+    host.all(&["more=1", "tag=DRAWN", "button=step_4", "name=Company", "to_drawing=0", "to_library=1"]);
+    host.all(&[&format!("folder={}", folder.display()), "submit"]);
+    assert!(host.window().is_null());
+    host.build("Company", &[]);
+    host.put("Company", "S-01", &["value_DRAWN=TH", "value_CHECKED=KM"]);
+    host.run("TITLEBLOCKPLACE");
+    host.all(&["block=Library: \"Company\"", "clash=Replace it on all sheets", "sheet=New sheet", "name=S-02"]);
+    // It has no cell for the one who checked it.
+    assert!(host.problem().contains("Confirm"), "{}", host.problem());
+    host.all(&["accept_loss=1", "submit"]);
+    assert!(host.window().is_null(), "{}", host.window()["values"]);
+    assert_eq!(host.value("S-01", "DRAWN"), "TH");
+    assert_eq!(host.value("S-01", "OTHER"), "");
+    assert_eq!(host.value("S-01", "CHECKED"), "(none)");
+}
+
+#[test]
+fn a_library_file_that_cannot_be_written_leaves_no_part() {
+    let Some(mut host) = Host::start() else { return };
+    let folder = host.file("lib");
+    // A folder has the name of the file.
+    std::fs::create_dir_all(folder.join("Taken.dwg")).unwrap();
+    host.run("TITLEBLOCK");
+    host.all(&["button=step_4", "name=Taken", "to_drawing=0", "to_library=1"]);
+    host.all(&[&format!("folder={}", folder.display()), "submit"]);
+    assert!(host.problem().contains("Cannot save"), "{}", host.problem());
+    assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 1);
+}
+
+#[test]
+fn a_new_paper_keeps_the_units_and_the_views_of_a_sheet() {
+    let Some(mut host) = Host::start() else { return };
+    host.line([10_000.0, 5_000.0]);
+    // A sheet in inches in a drawing in millimetres.
+    host.run("INSUNITS 1");
+    host.build("Inches", &[]);
+    host.put("Inches", "S-01", &[]);
+    host.run("INSUNITS 4");
+    host.build("Metric", &[]);
+    let units = |host: &mut Host| {
+        host.saved().objects.values().find_map(|own| match own {
+            ObjectType::Layout(own) if own.name == "S-01" => Some(own.plot_paper_units),
+            _ => None,
+        })
+    };
+    assert_eq!(units(&mut host), Some(0), "the sheet is not in inches");
+    let views = host.views("S-01");
+    host.run("TITLEBLOCKPLACE");
+    host.all(&["block=Metric", "sheet=S-01", "submit"]);
+    assert!(host.window().is_null());
+    assert_eq!(units(&mut host), Some(0));
+    let page = host.page("S-01");
+    assert_eq!((page["paper_width_mm"].as_f64(), page["paper_height_mm"].as_f64()), (Some(297.0), Some(420.0)));
+    let place = |own: &Value| ["center", "width", "height", "view_height"].map(|key| own["properties"][key].clone());
+    assert_eq!(host.views("S-01").iter().map(place).collect::<Vec<_>>(), views.iter().map(place).collect::<Vec<_>>());
+    let wide = host.insert("S-01")["bounds"]["max"][0].as_f64().unwrap();
+    assert!((wide - 410.0 / 25.4).abs() < 1e-6, "{wide}");
+}
+
+#[test]
+fn a_smaller_title_block_asks_before_values_go() {
+    let Some(mut host) = Host::start() else { return };
+    host.build("One", &[]);
+    host.put("One", "S-01", &["value_TITLE_1=Plan", "value_TITLE_2=East"]);
+    host.run("TITLEBLOCKMANAGE");
+    host.all(&["button=page_revisions"]);
+    for no in ["A", "B", "C"] {
+        host.all(&[&format!("revision_0={no}"), "button=add_revision"]);
+    }
+    host.cancel();
+    host.run("TITLEBLOCK");
+    host.all(&["button=step_2"]);
+    host.cell("Revisions");
+    host.all(&["rows=2", "button=step_4", "name=Two", "place=0", "submit"]);
+    assert!(host.window().is_null());
+    host.run("TITLEBLOCKPLACE");
+    host.all(&["block=Two", "sheet=S-01", "submit"]);
+    assert!(host.problem().contains("Confirm"), "{}", host.problem());
+    assert_eq!(host.insert("S-01")["block"], "One");
+    host.all(&["accept_loss=1", "submit"]);
+    assert!(host.window().is_null());
+    assert_eq!(host.value("S-01", "TITLE_2"), "East");
+    // The newest ones stay.
+    assert_eq!([1, 2].map(|row| host.value("S-01", &format!("REV{row}_NO"))), ["B", "C"]);
+}
+
+#[test]
+fn a_sheet_with_two_scales_says_so_in_any_language() {
+    let Some(mut host) = Host::start() else { return };
+    host.line([10_000.0, 5_000.0]);
+    host.build("Company", &[]);
+    host.put("Company", "S-01", &[]);
+    host.run("MVIEW 100,100 150,150");
+    host.settle();
+    assert_eq!(host.views("S-01").len(), 2);
+    assert_eq!(host.value("S-01", "SCALE"), "As noted");
+    let insert = host.insert("S-01");
+    let at = insert["properties"]["attributes"].as_array().unwrap().iter().position(|own| own["tag"] == "SCALE");
+    for (shown, wrong) in [("Wie angegeben", false), ("1:50", true)] {
+        host.set(&insert["handle"], &[(&format!("/attributes/{}/value", at.unwrap()), json!(shown))]);
+        host.run("TITLEBLOCKMANAGE");
+        host.all(&["button=page_sheets"]);
+        assert_eq!(host.window()["values"]["sheets_0"].to_string().contains("Shows "), wrong);
+        host.cancel();
+    }
+}
+
+/// How long the steps take in a large drawing: `cargo test --release large -- --ignored --nocapture`.
+#[test]
+#[ignore = "a measurement"]
+fn a_large_drawing() {
+    let Some(mut host) = Host::start() else { return };
+    let file = host.file("large.dwg");
+    let mut large = CadDocument::new();
+    large.header.insertion_units = 4;
+    for n in 0..100_000 {
+        let at = f64::from(n);
+        let line = ocs_plugin_api::host::document::entities::Line::from_coords(at, 0.0, 0.0, at, 5000.0, 0.0);
+        large.add_entity(ocs_plugin_api::host::document::EntityType::Line(line)).unwrap();
+    }
+    ocs_plugin_api::host::document::io::dwg::DwgWriter::write_to_file(&file, &large).unwrap();
+    fn time<T>(what: &str, step: impl FnOnce() -> T) -> T {
+        let start = Instant::now();
+        let done = step();
+        println!("TIME {:>8.0} ms  {what}", start.elapsed().as_secs_f64() * 1000.0);
+        done
+    }
+    time("open the drawing", || assert_eq!(host.act(json!({"op": "open", "path": file}))["ok"], true));
+    host.settle();
+    let edit = |host: &mut Host, what: &str| {
+        for _ in 0..2 {
+            time(what, || {
+                host.line([10.0, 10.0]);
+                host.settle();
+            });
+        }
+    };
+    edit(&mut host, "a line, no title block (with 200 ms of waiting)");
+    time("open the wizard", || host.run("TITLEBLOCK"));
+    time("one edit in it", || host.all(&["left=21"]));
+    time("finish", || host.all(&["button=step_4", "name=Company", "place=0", "submit"]));
+    time("open Place", || host.run("TITLEBLOCKPLACE"));
+    time("one edit in it", || host.all(&["name=S-01"]));
+    time("place it", || host.all(&["submit"]));
+    assert!(host.window().is_null());
+    time("place the second", || host.put("Company", "S-02", &["value_DRAWN=TH"]));
+    time("place 18 more", || {
+        for n in 3..=20 {
+            host.put("Company", &format!("S-{n:02}"), &[]);
+        }
+    });
+    edit(&mut host, "a line, with title blocks (with 200 ms of waiting)");
+    let view = host.views("S-01").remove(0);
+    time("a viewport scale (with 200 ms of waiting)", || host.scale(&view, 73.0));
+    assert_eq!(host.value("S-01", "SCALE"), "1:73");
+    time("open Manage", || host.run("TITLEBLOCKMANAGE"));
+    host.all(&["button=page_sheets"]);
+    time("save values", || host.all(&["sheets_0=0,3,Ann", "sheets_0=19,3,Bob", "submit"]));
+    host.cancel();
+    host.change("Company");
+    host.cell("DRAWN BY");
+    host.all(&["label=Author"]);
+    time("change the design of 20 sheets", || host.finish());
+    time("undo it", || host.undo());
+}
+
+#[test]
+fn a_title_block_that_comes_without_the_plugin_is_followed() {
+    let Some(mut host) = Host::start() else { return };
+    host.line([10_000.0, 5_000.0]);
+    host.build("Company", &[]);
+    host.put("Company", "S-01", &[]);
+    // It goes, and an undo and a redo bring it back.
+    for _ in 0..2 {
+        host.undo();
+    }
+    assert!(host.query("Attribute Definition").is_empty());
+    for _ in 0..2 {
+        assert_eq!(host.act(json!({"op": "redo"}))["ok"], true);
+        host.settle();
+    }
+    let view = host.views("S-01").remove(0);
+    host.scale(&view, 73.0);
+    assert_eq!(host.value("S-01", "SCALE"), "1:73");
+    // What the plugin writes after an undo would take the redo away.
+    host.undo();
+    assert_eq!(host.act(json!({"op": "redo"}))["ok"], true);
+    host.settle();
+    assert_eq!(host.value("S-01", "SCALE"), "1:73");
+}

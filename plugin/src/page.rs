@@ -1,0 +1,553 @@
+//! Where the paper of a layout is, and which scales a drawing has: the same
+//! rules as the program's own.
+
+use std::collections::BTreeMap;
+
+use crate::document::entities::Viewport;
+use crate::document::objects::{Layout, ObjectType, Scale};
+use crate::document::types::Handle;
+use crate::document::{Document, EntityType};
+use crate::paper::{self, PaperSize, PaperUnits};
+
+/// The layouts of the drawing without the model, in the order of their tabs.
+pub fn layouts(document: &Document) -> Vec<&Layout> {
+    let mut found: Vec<&Layout> = document
+        .objects
+        .values()
+        .filter_map(|object| match object {
+            ObjectType::Layout(own) if !own.name.eq_ignore_ascii_case("Model") => Some(&**own),
+            _ => None,
+        })
+        .collect();
+    found.sort_by(|a, b| (a.tab_order, &a.name).cmp(&(b.tab_order, &b.name)));
+    found
+}
+
+pub fn layout<'a>(document: &'a Document, name: &str) -> Option<&'a Layout> {
+    layouts(document).into_iter().find(|own| own.name == name)
+}
+
+/// The page as it is seen, in millimetres; none when it was never set up.
+pub fn page_mm(layout: &Layout) -> Option<(f64, f64)> {
+    let (w, h) = (layout.paper_width, layout.paper_height);
+    if w.min(h) <= 1.0 {
+        return None;
+    }
+    // 1 and 3 are a quarter turn.
+    Some(if layout.plot_rotation % 2 == 1 { (h, w) } else { (w, h) })
+}
+
+/// Texts, numbers and integers, each with its code.
+pub type Setup = (Vec<(i16, String)>, Vec<(i16, f64)>, Vec<(i16, i16)>);
+
+/// The page setup that gives `layout` a page of `size` millimetres, as the
+/// host's `LayoutSetPlotSettings` takes it: texts, numbers and integers. With
+/// `units` the page is set up anew, 1:1 in them; without, the layout is in use
+/// and keeps its units and its plot scale.
+pub fn setup(
+    layout: &Layout,
+    size: (f64, f64),
+    units: Option<PaperUnits>,
+) -> Setup {
+    // The medium is stored upright, turned a quarter for a wide page.
+    let (short, long) = (size.0.min(size.1), size.0.max(size.1));
+    let own = units.unwrap_or(match layout.plot_paper_units {
+        0 => PaperUnits::Inches,
+        _ => PaperUnits::Millimeters,
+    });
+    let known = paper::match_dimensions_mm(short, long).filter(|known| {
+        let (w, h) = known.portrait_mm();
+        (w - short).abs() < 0.01 && (h - long).abs() < 0.01
+    });
+    let medium = known.cloned().unwrap_or_else(|| {
+        PaperSize::custom(own.of_mm(short), own.of_mm(long), own)
+    });
+    let texts = vec![(4, medium.canonical)];
+    let mut numbers = vec![(44, short), (45, long)];
+    let mut integers = vec![(73, i16::from(size.0 > size.1))];
+    if units.is_some() {
+        /// The bit of the plot flags for a scale of the standard list.
+        const STANDARD: i32 = 16;
+        numbers.extend([(142, 1.0), (143, 1.0), (147, 1.0)]);
+        integers.extend([
+            (70, (layout.plot_flags.to_bits() | STANDARD) as i16),
+            (72, i16::from(own == PaperUnits::Millimeters)),
+            // 1:1 in that list.
+            (75, 16),
+        ]);
+    }
+    (texts, numbers, integers)
+}
+
+fn window(l: &Layout) -> Option<[f64; 4]> {
+    let own = [
+        l.plot_window_min_x,
+        l.plot_window_min_y,
+        l.plot_window_max_x,
+        l.plot_window_max_y,
+    ];
+    (l.plot_type == 4 && own[2] > own[0] && own[3] > own[1]).then_some(own)
+}
+
+/// Left, bottom, right and top of the page as it is seen, in millimetres.
+fn margins(l: &Layout) -> [f64; 4] {
+    let (left, bottom) = (l.plot_margin_left, l.plot_margin_bottom);
+    let (right, top) = (l.plot_margin_right, l.plot_margin_top);
+    match l.plot_rotation {
+        1 => [top, left, bottom, right],
+        2 => [right, top, left, bottom],
+        3 => [bottom, right, top, left],
+        _ => [left, bottom, right, top],
+    }
+}
+
+fn is_fitted(l: &Layout) -> bool {
+    l.plot_flags.use_standard_scale && l.plot_scale_type == 0
+}
+
+/// The units of the layout in a millimetre of its paper.
+pub fn units_in_mm(l: &Layout) -> f64 {
+    let page_unit = if l.plot_paper_units == 0 { 25.4 } else { 1.0 };
+    if !is_fitted(l) {
+        let (paper, units) = (l.plot_scale_numerator, l.plot_scale_denominator);
+        if paper > 1e-12 && units > 1e-12 {
+            let mm = paper / units * page_unit;
+            if mm > 1e-9 {
+                return 1.0 / mm;
+            }
+        }
+        return 1.0;
+    }
+    if let (Some([x0, y0, x1, y1]), Some((w, h))) = (window(l), page_mm(l)) {
+        // The window fills the area that the printer reaches.
+        let [left, bottom, right, top] = margins(l);
+        let mm = ((w - left - right).max(1e-9) / (x1 - x0))
+            .min((h - bottom - top).max(1e-9) / (y1 - y0));
+        return 1.0 / mm.max(1e-9);
+    }
+    1.0 / page_unit
+}
+
+/// The lower left corner of the paper in the units of the layout.
+pub fn paper_corner(l: &Layout) -> (f64, f64) {
+    if l.paper_width <= 1e-6 || l.paper_height <= 1e-6 {
+        return (0.0, 0.0);
+    }
+    let (w, h) = if l.plot_rotation % 2 == 1 {
+        (l.paper_height, l.paper_width)
+    } else {
+        (l.paper_width, l.paper_height)
+    };
+    let unit = units_in_mm(l);
+    let (w, h) = (w * unit, h * unit);
+    let [left, bottom, right, top] = margins(l);
+    let centred = l.plot_flags.plot_centered;
+    if let Some([x0, y0, x1, y1]) = window(l) {
+        return if centred {
+            (
+                (x0 + x1 - w) / 2.0 + (right - left) / 2.0 * unit,
+                (y0 + y1 - h) / 2.0 + (top - bottom) / 2.0 * unit,
+            )
+        } else {
+            (x0 - l.plot_origin_x * unit, y0 - l.plot_origin_y * unit)
+        };
+    }
+    // Other plots than one of the layout keep the corner of the plotted area
+    // as the origin of the paper image, and the page setup leaves the limits
+    // around the paper.
+    let origin = l.paper_image_origin_x.abs() > 1e-9 || l.paper_image_origin_y.abs() > 1e-9;
+    let span = (l.max_limits.0 - l.min_limits.0, l.max_limits.1 - l.min_limits.1);
+    let spans = (span.0 - w).abs() <= w * 1e-4 && (span.1 - h).abs() <= h * 1e-4;
+    if (l.plot_type != 5 || origin) && spans {
+        return l.min_limits;
+    }
+    let area = match l.plot_type {
+        1 => Some((
+            (l.min_extents.0, l.min_extents.1),
+            (l.max_extents.0, l.max_extents.1),
+        )),
+        2 => Some((l.min_limits, l.max_limits)),
+        _ => None,
+    };
+    let area = area.filter(|(min, max)| {
+        centred && max.0 > min.0 && max.1 > min.1 && max.0 - min.0 < 1e20
+    });
+    if let Some((min, max)) = area {
+        let (paper, units) = (l.plot_scale_numerator, l.plot_scale_denominator);
+        let ratio = if is_fitted(l) && paper > 1e-12 && units > 1e-12 {
+            paper / units
+        } else {
+            1.0
+        };
+        let unit = unit / ratio;
+        return (
+            (min.0 + max.0 - w / ratio) / 2.0 + (right - left) / 2.0 * unit,
+            (min.1 + max.1 - h / ratio) / 2.0 + (top - bottom) / 2.0 * unit,
+        );
+    }
+    (
+        -l.paper_image_origin_x - (l.plot_origin_x + left) * unit,
+        -l.paper_image_origin_y - (l.plot_origin_y + bottom) * unit,
+    )
+}
+
+/// The viewport that is the paper itself, which shows no model.
+fn paper_viewport(document: &Document, layout: &Layout) -> Handle {
+    let own = |handle: &Handle| match document.get_entity(*handle) {
+        Some(EntityType::Viewport(vp)) if vp.common.owner_handle == layout.block_record => {
+            Some((*handle, vp.id))
+        }
+        _ => None,
+    };
+    let members = document
+        .block_records
+        .iter()
+        .find(|record| record.handle == layout.block_record)
+        .map_or(&[][..], |record| record.entity_handles.as_slice());
+    let listed: Vec<_> = layout.viewports.iter().filter_map(own).collect();
+    let held: Vec<_> = members.iter().filter_map(own).collect();
+    // All with 2 and up were added before the layout was opened first.
+    let mut ids = listed.iter().chain(&held).map(|(_, id)| *id).peekable();
+    if ids.peek().is_some() && ids.all(|id| id > 1) {
+        return Handle::NULL;
+    }
+    // Some files number the paper 2, so the order goes before the number.
+    listed
+        .first()
+        .or(held.first())
+        .map_or(Handle::NULL, |(handle, _)| *handle)
+}
+
+/// Viewports with paper units for one unit of the model.
+pub type Views = Vec<(Handle, f64)>;
+
+/// The viewports that show the model, by the block of their layout.
+pub fn views(document: &Document) -> BTreeMap<Handle, Views> {
+    let papers: BTreeMap<Handle, Handle> = layouts(document)
+        .into_iter()
+        .map(|own| (own.block_record, paper_viewport(document, own)))
+        .collect();
+    let mut found: BTreeMap<Handle, Views> = BTreeMap::new();
+    for entity in document.entities() {
+        let EntityType::Viewport(vp) = entity else {
+            continue;
+        };
+        let (handle, owner) = (vp.common.handle, vp.common.owner_handle);
+        if vp.status.is_off || papers.get(&owner).is_none_or(|paper| *paper == handle) {
+            continue;
+        }
+        let scale = scale_of(vp);
+        if scale.is_finite() && scale > 0.0 {
+            found.entry(owner).or_default().push((handle, scale));
+        }
+    }
+    found
+}
+
+/// The paper units that `vp` has for one unit of the model.
+pub fn scale_of(vp: &Viewport) -> f64 {
+    if vp.view_height.abs() > 1e-9 {
+        vp.height / vp.view_height
+    } else if vp.custom_scale.abs() > 1e-9 {
+        vp.custom_scale
+    } else {
+        1.0
+    }
+}
+
+/// Whether the drawing is in inches (or feet), in millimetres (or metres), or
+/// does not say.
+pub fn is_imperial(document: &Document) -> Option<bool> {
+    match document.header.insertion_units {
+        1..=3 | 8..=10 | 21..=24 => Some(true),
+        4..=7 | 11..=20 => Some(false),
+        0 if document.header.measurement == 1 => Some(false),
+        _ => None,
+    }
+}
+
+/// Inches or millimetres of paper in one unit of the drawing, at 1:1.
+pub fn paper_in_unit(document: &Document) -> f64 {
+    const FOOT: f64 = 304.8;
+    const SURVEY_FOOT: f64 = 1_200_000.0 / 3937.0;
+    let mm = match document.header.insertion_units {
+        1 => 25.4,
+        2 => FOOT,
+        3 => FOOT * 5280.0,
+        4 => 1.0,
+        5 => 10.0,
+        6 => 1000.0,
+        7 => 1e6,
+        8 => 25.4e-6,
+        9 => 25.4e-3,
+        10 => FOOT * 3.0,
+        11 => 1e-7,
+        12 => 1e-6,
+        13 => 1e-3,
+        14 => 100.0,
+        15 => 1e4,
+        16 => 1e5,
+        17 => 1e12,
+        18 => 149_597_870_700_000.0,
+        19 => 9.460_730_472_580_8e18,
+        20 => 3.085_677_581_491_367e19,
+        21 => SURVEY_FOOT,
+        22 => SURVEY_FOOT / 12.0,
+        23 => SURVEY_FOOT * 3.0,
+        24 => SURVEY_FOOT * 5280.0,
+        _ => return 1.0,
+    };
+    if is_imperial(document) == Some(true) {
+        mm / 25.4
+    } else {
+        mm
+    }
+}
+
+const METRIC: &[(&str, f64)] = &[
+    ("1:1000", 0.001),
+    ("1:500", 0.002),
+    ("1:200", 0.005),
+    ("1:100", 0.01),
+    ("1:50", 0.02),
+    ("1:25", 0.04),
+    ("1:20", 0.05),
+    ("1:10", 0.1),
+    ("1:5", 0.2),
+    ("1:2", 0.5),
+    ("1:1", 1.0),
+    ("2:1", 2.0),
+    ("5:1", 5.0),
+    ("10:1", 10.0),
+];
+
+const IMPERIAL: &[(&str, f64)] = &[
+    ("1/128\" = 1'-0\"", 1.0 / 1536.0),
+    ("1/64\" = 1'-0\"", 1.0 / 768.0),
+    ("1/32\" = 1'-0\"", 1.0 / 384.0),
+    ("1/16\" = 1'-0\"", 1.0 / 192.0),
+    ("3/32\" = 1'-0\"", 1.0 / 128.0),
+    ("1/8\" = 1'-0\"", 1.0 / 96.0),
+    ("3/16\" = 1'-0\"", 1.0 / 64.0),
+    ("1/4\" = 1'-0\"", 1.0 / 48.0),
+    ("3/8\" = 1'-0\"", 1.0 / 32.0),
+    ("1/2\" = 1'-0\"", 1.0 / 24.0),
+    ("3/4\" = 1'-0\"", 1.0 / 16.0),
+    ("1\" = 1'-0\"", 1.0 / 12.0),
+    ("1-1/2\" = 1'-0\"", 1.0 / 8.0),
+    ("3\" = 1'-0\"", 1.0 / 4.0),
+    ("6\" = 1'-0\"", 1.0 / 2.0),
+    ("1'-0\" = 1'-0\"", 1.0),
+];
+
+fn usual(document: &Document) -> &'static [(&'static str, f64)] {
+    if is_imperial(document) == Some(true) {
+        IMPERIAL
+    } else {
+        METRIC
+    }
+}
+
+/// The scales to choose from, with paper units for one unit of the model.
+pub fn scales(document: &Document) -> Vec<(String, f64)> {
+    let unit = paper_in_unit(document);
+    let usual_ones = || usual(document).iter().map(|(name, own)| (name.to_string(), own * unit));
+    let mut own: Vec<(String, f64)> = document
+        .objects
+        .values()
+        .filter_map(|object| match object {
+            ObjectType::Scale(own) if is_own(own) => {
+                Some((own.name.clone(), factor_of(document, own)))
+            }
+            _ => None,
+        })
+        .filter(|(_, factor)| factor.is_finite() && *factor > 0.0)
+        .collect();
+    own.sort_by(|a, b| a.1.total_cmp(&b.1));
+    if own.is_empty() {
+        return usual_ones().collect();
+    }
+    // Files often have the scales of both systems.
+    if let Some(imperial) = is_imperial(document) {
+        let other = |name: &str| if imperial { is_ratio(name) } else { is_feet(name) };
+        let mine = |name: &str| if imperial { is_feet(name) } else { is_ratio(name) };
+        own.retain(|(name, _)| !other(name));
+        if !own.iter().any(|(name, _)| mine(name)) {
+            own.extend(usual_ones());
+        }
+    }
+    own
+}
+
+/// Not a scale that an external reference brought.
+fn is_own(scale: &Scale) -> bool {
+    !scale.is_temporary
+        && !scale.name.contains('|')
+        && !scale.name.to_ascii_uppercase().ends_with("_XREF")
+}
+
+/// A usual scale that is stored without the units of the drawing, as older
+/// files have it, means the ratio on the paper.
+fn factor_of(document: &Document, scale: &Scale) -> f64 {
+    let stored = scale.factor();
+    let bare = usual(document).iter().any(|(name, own)| {
+        scale.name.eq_ignore_ascii_case(name) && (stored - own).abs() <= 1e-9 * own.max(1.0)
+    });
+    if bare {
+        stored * paper_in_unit(document)
+    } else {
+        stored
+    }
+}
+
+fn is_feet(name: &str) -> bool {
+    name.contains('=') && name.contains('"') && name.contains('\'')
+}
+
+fn is_ratio(name: &str) -> bool {
+    let number = |text: &str| text.trim().parse::<f64>().is_ok_and(|own| own > 0.0);
+    name.split_once(':')
+        .is_some_and(|(paper, model)| number(paper) && number(model))
+}
+
+/// The scale of a sheet that shows no model.
+pub const NO_SCALE: &str = "NTS";
+
+/// The scale that a sheet with `views` shows.
+pub fn sheet_scale(document: &Document, views: &[(Handle, f64)]) -> String {
+    let Some((first, scale)) = views.first().copied() else {
+        return NO_SCALE.to_string();
+    };
+    let equal = |other: f64| (other / scale - 1.0).abs() < 1e-6;
+    if !views.iter().all(|(_, other)| equal(*other)) {
+        return t!("As noted").into_owned();
+    }
+    // Two scales can be the same size under two names: the viewport knows.
+    let own = document.viewport_annotation_scale(first);
+    let own = own.and_then(|own| match document.objects.get(&own) {
+        Some(ObjectType::Scale(own)) if equal(factor_of(document, own)) && is_own(own) => {
+            Some(own.name.clone())
+        }
+        _ => None,
+    });
+    let listed = || {
+        let mut scales = scales(document).into_iter();
+        scales.find(|(_, factor)| equal(*factor)).map(|(name, _)| name)
+    };
+    own.or_else(listed)
+        .unwrap_or_else(|| ratio(paper_in_unit(document) / scale))
+}
+
+/// The scale that shows the model `one` times smaller, as "1:20" or "2:1".
+fn ratio(one: f64) -> String {
+    let short = |n: f64| {
+        let text = format!("{n:.3}");
+        text.trim_end_matches('0').trim_end_matches('.').to_string()
+    };
+    if one >= 1.0 - 1e-9 {
+        format!("1:{}", short(one))
+    } else {
+        format!("{}:1", short(1.0 / one))
+    }
+}
+
+/// `n` or the next larger number with two digits, such as 130 for 123.
+fn round_up(n: f64) -> f64 {
+    let step = 10_f64.powf(n.log10().floor() - 1.0);
+    // Below 10 the digits are after the point: go by whole numbers there.
+    let step = if n >= 1.0 { step.max(1.0) } else { step };
+    (n / step - 1e-9).ceil() * step
+}
+
+/// The largest scale that is no larger than `most`, for paper with `unit`
+/// layout units in a millimetre. The name is there when the list has it.
+pub fn best_scale(document: &Document, most: f64) -> (Option<String>, f64) {
+    let listed = scales(document)
+        .into_iter()
+        .filter(|(_, factor)| *factor <= most * (1.0 + 1e-9))
+        .max_by(|a, b| a.1.total_cmp(&b.1));
+    match listed {
+        Some((name, factor)) => (Some(name), factor),
+        None => {
+            let one = paper_in_unit(document);
+            (None, one / round_up(one / most))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn metres() -> Document {
+        let mut document = Document::new();
+        document.header.insertion_units = 6;
+        document
+    }
+
+    fn bare(name: &str, paper: f64, model: f64) -> Scale {
+        let mut own = Scale::new(name, paper, model);
+        own.handle = Handle::new(0x5000 + model as u64);
+        own
+    }
+
+    #[test]
+    fn a_ratio_is_short() {
+        assert_eq!(ratio(20.0), "1:20");
+        assert_eq!(ratio(0.5), "2:1");
+        assert_eq!(ratio(37.5), "1:37.5");
+        assert_eq!(round_up(123.0), 130.0);
+        assert_eq!(round_up(4.2), 5.0);
+    }
+
+    #[test]
+    fn a_drawing_in_metres_has_ratios_of_the_paper() {
+        let mut document = metres();
+        let one = |document: &Document| {
+            scales(document).into_iter().find(|(name, _)| name == "1:50").unwrap().1
+        };
+        assert!((one(&document) - 20.0).abs() < 1e-9);
+        // The same as an older file stores it, and as the program does.
+        for model in [50.0, 0.05] {
+            let own = bare("1:50", 1.0, model);
+            document.objects.retain(|_, own| !matches!(own, ObjectType::Scale(_)));
+            document.objects.insert(own.handle, ObjectType::Scale(own));
+            assert!((one(&document) - 20.0).abs() < 1e-9, "{model}");
+        }
+        assert_eq!(sheet_scale(&document, &[(Handle::new(1), 20.0)]), "1:50");
+        assert_eq!(sheet_scale(&document, &[(Handle::new(1), 1000.0 / 37.5)]), "1:37.5");
+        assert_eq!(sheet_scale(&document, &[]), "NTS");
+    }
+
+    #[test]
+    fn the_best_scale_shows_all() {
+        let document = metres();
+        let (name, factor) = best_scale(&document, 9.0);
+        assert_eq!(name.as_deref(), Some("1:200"));
+        assert!((factor - 5.0).abs() < 1e-9);
+        // Smaller than the list has.
+        let (name, factor) = best_scale(&document, 0.123);
+        assert_eq!(name, None);
+        assert!(factor <= 0.123 && factor > 0.11, "{factor}");
+    }
+
+    #[test]
+    fn paper_in_inches_and_a_plot_of_a_window_are_found() {
+        let mut own = Layout::new("A");
+        (own.paper_width, own.paper_height) = (558.8, 863.6);
+        own.plot_rotation = 1;
+        own.plot_paper_units = 0;
+        own.plot_type = 5;
+        (own.plot_scale_numerator, own.plot_scale_denominator) = (1.0, 1.0);
+        own.plot_scale_type = 16;
+        assert_eq!(page_mm(&own), Some((863.6, 558.8)));
+        assert!((units_in_mm(&own) - 1.0 / 25.4).abs() < 1e-12);
+        own.plot_margin_top = 25.4;
+        own.plot_margin_left = 12.7;
+        let (x, y) = paper_corner(&own);
+        assert!((x + 1.0).abs() < 1e-9 && (y + 0.5).abs() < 1e-9, "{x} {y}");
+        own.plot_type = 4;
+        (own.plot_window_max_x, own.plot_window_max_y) = (34.0, 22.0);
+        assert_eq!(paper_corner(&own), (0.0, 0.0));
+    }
+}

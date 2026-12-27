@@ -1,0 +1,13 @@
+[plugin]
+id = "opencad.title_block_builder"
+name = "Title Block Builder"
+version = "0.1.0"
+description = "Builds title blocks with borders, puts them on sheets and manages them"
+author = "Travis Hughes"
+license = "GPL-3.0-only"
+
+[opencad]
+api_version = 107
+ribbon_order = 60
+command_prefixes = ["TITLEBLOCK"]
+xdata_apps = ["OCS_TITLEBLOCK"]

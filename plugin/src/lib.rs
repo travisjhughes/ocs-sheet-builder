@@ -1,0 +1,164 @@
+//! Title Block Builder, a plugin for Open CAD Studio.
+
+// `export_plugin!` of the program makes such a function.
+#![allow(clippy::not_unsafe_ptr_arg_deref)]
+
+#[macro_use]
+mod i18n;
+mod commands;
+mod drawing;
+mod entry;
+mod follow;
+mod form;
+mod library;
+mod logo;
+mod manage;
+mod page;
+mod paper;
+mod picture;
+mod place;
+mod preview;
+mod settings;
+mod title_block;
+mod wizard;
+mod wizard_view;
+mod write;
+
+pub(crate) use ocs_plugin_api::host::document;
+
+use std::sync::{Mutex, PoisonError};
+
+use ocs_plugin_api::dialog::DialogControl;
+use ocs_plugin_api::host::{BuiltinPlugin, HostApi, HostNotification};
+use ocs_plugin_api::manifest::{ApiVersion, PluginManifest};
+use ocs_plugin_api::ribbon::{CadModule, IconKind, ModuleEvent, RibbonGroup, RibbonItem, ToolDef};
+
+use crate::form::{danger, group, note, Form};
+use crate::title_block::change::Join;
+
+// Keep these fields the same as in `plugin.toml`.
+static MANIFEST: PluginManifest = PluginManifest {
+    id: "opencad.title_block_builder",
+    name: "Title Block Builder",
+    version: env!("CARGO_PKG_VERSION"),
+    description: "Builds title blocks with borders, puts them on sheets and manages them",
+    api_version: ApiVersion::CURRENT,
+    ribbon_order: 60,
+    xdata_apps: &["OCS_TITLEBLOCK"],
+    command_prefixes: &["TITLEBLOCK"],
+};
+
+/// The controls that ask what happens to the values on the sheets.
+fn questions<M: Clone + Send + 'static>(
+    form: &mut Form<M>,
+    joins: Vec<(Join, Option<String>)>,
+    losses: Vec<String>,
+    accepted: bool,
+    join: fn(String, String) -> M,
+    accept: fn(bool) -> M,
+) -> Vec<DialogControl> {
+    let mut lists = Vec::new();
+    for (n, (own, chosen)) in joins.into_iter().filter(|own| own.0.values.len() > 1).enumerate() {
+        let options = own.values.iter().map(|own| (own.clone(), own.clone())).collect();
+        let label = tf!("{} for all sheets", own.prompt);
+        lists.push(form.choice(&format!("join_{n}"), &label, options, chosen.as_ref(), |value| {
+            join(own.property.clone(), value)
+        }));
+    }
+    let mut parts = Vec::new();
+    if !lists.is_empty() {
+        parts.push(group("joins", None, lists));
+    }
+    if !losses.is_empty() {
+        parts.push(danger(t!("These values have no cell any more:")));
+        parts.extend(losses.into_iter().map(note));
+        parts.push(form.check("accept_loss", &t!("Remove them"), accepted, Some(accept)));
+    }
+    parts
+}
+
+struct Module {
+    title: &'static str,
+    groups: Vec<RibbonGroup>,
+}
+
+impl Module {
+    fn new() -> Self {
+        // The ribbon wants words that live as long as the program. It is made
+        // a few times at most.
+        let word = |own: std::borrow::Cow<'static, str>| -> &'static str {
+            match own {
+                std::borrow::Cow::Borrowed(own) => own,
+                std::borrow::Cow::Owned(own) => own.leak(),
+            }
+        };
+        let tool = |id: &'static str, label, icon: &'static [u8]| {
+            RibbonItem::LargeTool(ToolDef {
+                id,
+                label: word(label),
+                icon: IconKind::Svg(icon),
+                event: ModuleEvent::Command(id.to_string()),
+            })
+        };
+        let tools = vec![
+            tool("TITLEBLOCK", t!("Title block"), include_bytes!("../assets/title_block.svg")),
+            tool(
+                "TITLEBLOCKPLACE",
+                t!("Place a title block"),
+                include_bytes!("../assets/title_block_place.svg"),
+            ),
+            tool(
+                "TITLEBLOCKMANAGE",
+                t!("Manage title blocks"),
+                include_bytes!("../assets/title_block_manage.svg"),
+            ),
+        ];
+        let title = word(t!("Title Blocks"));
+        Self { title, groups: vec![RibbonGroup { title, tools }] }
+    }
+}
+
+impl CadModule for Module {
+    fn id(&self) -> &'static str {
+        "title_block_builder"
+    }
+    fn title(&self) -> &'static str {
+        self.title
+    }
+    fn ribbon_groups(&self) -> &[RibbonGroup] {
+        &self.groups
+    }
+}
+
+#[derive(Default)]
+struct TitleBlocks {
+    waiting: commands::Waiting,
+    follower: Mutex<follow::Follower>,
+}
+
+impl BuiltinPlugin for TitleBlocks {
+    fn manifest(&self) -> &'static PluginManifest {
+        &MANIFEST
+    }
+    fn ribbon(&self) -> Box<dyn CadModule> {
+        Box::new(Module::new())
+    }
+    fn dispatch(&self, host: &mut dyn HostApi, cmd: &str) -> bool {
+        let ours = commands::run(host, &self.waiting, cmd);
+        if ours {
+            self.follower.lock().unwrap_or_else(PoisonError::into_inner).look(host);
+        }
+        ours
+    }
+    fn on_notification_with_host(
+        &mut self,
+        host: &mut dyn HostApi,
+        _command_id: Option<u64>,
+        notification: HostNotification,
+    ) {
+        let follower = self.follower.get_mut().unwrap_or_else(PoisonError::into_inner);
+        follower.notified(host, &notification);
+    }
+}
+
+ocs_plugin_api::export_plugin!(TitleBlocks::default());

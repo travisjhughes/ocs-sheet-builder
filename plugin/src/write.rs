@@ -1,0 +1,829 @@
+//! What the windows write to the drawing and to the library, with the calls of
+//! the program. Each action is one undo step, and one that fails leaves the
+//! drawing as it was.
+
+use std::collections::{BTreeMap, HashMap};
+use std::path::Path;
+
+use ocs_plugin_api::host::{
+    CommandRequest, HostApi, HostSettingValue, LayerConfig, TableOperation as Op,
+};
+
+use crate::document::entities::{
+    AttributeEntity, HorizontalAlignment, Insert, Text, TextHorizontalAlignment, Viewport,
+};
+use crate::document::objects::ObjectType;
+use crate::document::types::Vector3;
+use crate::document::{Document, EntityType, Handle};
+use crate::drawing::{self, parts, scale_tags, TitleSheet};
+use crate::library;
+use crate::manage::ValuesRequest;
+use crate::page;
+use crate::paper::PaperUnits;
+use crate::place::{Origin, PlaceRequest};
+use crate::title_block::block::{self, same, same_block, Logo, LAYER};
+use crate::title_block::change::{add_revision, carry, change, replaced, Change, Values};
+use crate::title_block::layout::{layout, Layout, Rect};
+use crate::title_block::{store, Design, Source};
+use crate::wizard::BuildRequest;
+
+/// The name of the undo step of a change to the title blocks.
+pub const UNDO: &str = "TITLEBLOCK";
+/// The narrowest a text gets to fit its cell.
+const NARROWEST: f64 = 0.7;
+/// The height at which texts are measured.
+const MEASURED: f64 = 10.0;
+
+type Result<T> = std::result::Result<T, String>;
+
+fn refused(error: impl std::fmt::Display) -> String {
+    tf!("Open CAD Studio refused a step: {}", error)
+}
+
+/// The calls that change the drawing. It knows whether one did.
+pub struct Writer<'a> {
+    host: &'a mut dyn HostApi,
+    wrote: bool,
+    /// The widths of texts by text and style, at the height [`MEASURED`].
+    widths: HashMap<(String, String), f64>,
+}
+
+/// Runs `action` as one undo step of the drawing.
+pub fn step<T>(
+    host: &mut dyn HostApi,
+    action: impl FnOnce(&mut Writer) -> Result<T>,
+) -> Result<T> {
+    host.begin_undo_group(UNDO);
+    let mut writer = Writer { host, wrote: false, widths: HashMap::new() };
+    let result = action(&mut writer);
+    let Writer { host, wrote, .. } = writer;
+    host.end_undo_group();
+    // Without a change of ours the last undo step is one of the user.
+    if result.is_err() && wrote {
+        let _ = host.run_command(CommandRequest::RunQuiet { line: "U".into() });
+    }
+    result
+}
+
+/// Writes scales as a part of change `version` of the drawing `tab`. A title
+/// block that cannot change now stays as it is.
+pub fn follow_scales(
+    host: &mut dyn HostApi,
+    tab: u64,
+    version: u64,
+    changes: &[(Handle, Vec<(String, String)>)],
+) {
+    host.begin_undo_group_joining(UNDO, tab, version);
+    let mut writer = Writer { host, wrote: false, widths: HashMap::new() };
+    for (insert, values) in changes {
+        let _ = writer.set_values(*insert, values);
+    }
+    writer.host.end_undo_group();
+}
+
+/// Whether the value of `attribute` comes from a field.
+fn has_field(document: &Document, attribute: &AttributeEntity) -> bool {
+    let own = attribute.common.xdictionary_handle;
+    own.and_then(|own| document.objects.get(&own))
+        .is_some_and(|own| matches!(own, ObjectType::Dictionary(own) if own.get("ACAD_FIELD").is_some()))
+}
+
+/// The reference `handle` of `document`.
+fn insert(document: &Document, handle: Handle) -> Option<&Insert> {
+    match document.get_entity(handle) {
+        Some(EntityType::Insert(own)) => Some(own),
+        _ => None,
+    }
+}
+
+/// The references to block `name`, also those on no layout.
+fn references<'a>(document: &'a Document, name: &'a str) -> impl Iterator<Item = &'a Insert> {
+    document.entities().filter_map(move |entity| match entity {
+        EntityType::Insert(own) if same_block(&own.block_name, name) => Some(own),
+        _ => None,
+    })
+}
+
+/// The name of the block as the drawing spells it.
+fn spelled(document: &Document, name: &str) -> Option<String> {
+    document.block_records.get(name).map(|own| own.name.clone())
+}
+
+impl Writer<'_> {
+    fn document(&self) -> &Document {
+        self.host.document()
+    }
+
+    fn table(&mut self, operation: Op) -> Result<Handle> {
+        let made = self.host.table_operation(operation).map_err(refused)?;
+        self.wrote = true;
+        Ok(made)
+    }
+
+    fn run(&mut self, line: String) -> Result<()> {
+        let request = CommandRequest::RunQuiet { line };
+        let outcome = self.host.run_command(request).map_err(refused)?;
+        self.wrote = true;
+        outcome.error.map_or(Ok(()), |error| Err(refused(error)))
+    }
+
+    fn add(&mut self, entity: EntityType) -> Result<Handle> {
+        let handle = self.host.add_entity(entity);
+        if handle.is_null() {
+            return Err(refused(t!("an object cannot be added")));
+        }
+        self.wrote = true;
+        Ok(handle)
+    }
+
+    fn update(&mut self, entities: Vec<EntityType>) -> Result<()> {
+        if entities.is_empty() {
+            return Ok(());
+        }
+        let done = self.host.update_entities(entities);
+        self.wrote |= done.contains(&true);
+        if done.contains(&false) {
+            return Err(refused(t!("an object cannot be changed")));
+        }
+        Ok(())
+    }
+
+    fn remove(&mut self, handles: Vec<Handle>) -> Result<()> {
+        if handles.is_empty() {
+            return Ok(());
+        }
+        let done = self.host.remove_entities(handles);
+        self.wrote |= done.contains(&true);
+        if done.contains(&false) {
+            return Err(refused(t!("an object cannot be removed")));
+        }
+        Ok(())
+    }
+
+    /// Finds the widths of `texts`, given with their styles. The program draws
+    /// the letters, so it measures them: it works out the start of a text from
+    /// its right end when the start it gets cannot be right.
+    fn measure(&mut self, texts: impl IntoIterator<Item = (String, String)>) -> Result<()> {
+        let mut wanted: Vec<(String, String)> = texts
+            .into_iter()
+            .filter(|own| !own.0.trim().is_empty() && !self.widths.contains_key(own))
+            .collect();
+        wanted.sort();
+        wanted.dedup();
+        if wanted.is_empty() {
+            return Ok(());
+        }
+        let probes = wanted.iter().map(|(text, style)| {
+            let far = MEASURED * (100.0 + 10.0 * text.chars().count() as f64);
+            let mut own = Text::new();
+            own.value.clone_from(text);
+            own.style.clone_from(style);
+            own.height = MEASURED;
+            own.insertion_point = Vector3::new(-far, 0.0, 0.0);
+            own.alignment_point = Some(Vector3::ZERO);
+            own.horizontal_alignment = TextHorizontalAlignment::Right;
+            own.common.layer = LAYER.to_string();
+            EntityType::Text(own)
+        });
+        // Added and removed in one undo step, they leave nothing.
+        let made = self.host.add_entities(probes.collect());
+        let found: Vec<Option<f64>> = made
+            .iter()
+            .map(|handle| match self.document().get_entity(*handle) {
+                Some(EntityType::Text(own)) => Some(-own.insertion_point.x),
+                _ => None,
+            })
+            .collect();
+        self.host.remove_entities(made.into_iter().filter(|own| !own.is_null()).collect());
+        for (own, width) in wanted.into_iter().zip(found) {
+            let width = width.ok_or_else(|| refused(t!("a text cannot be measured")))?;
+            self.widths.insert(own, width);
+        }
+        Ok(())
+    }
+
+    fn width(&self, text: &str, style: &str, height: f64) -> f64 {
+        let own = self.widths.get(&(text.to_string(), style.to_string()));
+        own.copied().unwrap_or(0.0) * height / MEASURED
+    }
+
+    /// Gives the texts that end or have their middle at a point their starts,
+    /// which other programs draw them from.
+    fn settle(&mut self, entities: &mut [EntityType]) -> Result<()> {
+        let justified = |entity: &EntityType| match entity {
+            EntityType::Text(own) if own.horizontal_alignment != TextHorizontalAlignment::Left => {
+                Some((own.value.clone(), own.style.clone()))
+            }
+            // A definition shows its tag.
+            EntityType::AttributeDefinition(own)
+                if own.horizontal_alignment != HorizontalAlignment::Left =>
+            {
+                Some((own.tag.clone(), own.text_style.clone()))
+            }
+            _ => None,
+        };
+        self.measure(entities.iter().filter_map(justified))?;
+        for entity in entities {
+            let Some((text, style)) = justified(entity) else { continue };
+            match entity {
+                EntityType::Text(own) => {
+                    let width = self.width(&text, &style, own.height);
+                    let middle = own.horizontal_alignment == TextHorizontalAlignment::Center;
+                    own.insertion_point.x -= if middle { width / 2.0 } else { width };
+                }
+                EntityType::AttributeDefinition(own) => {
+                    let width = self.width(&text, &style, own.height);
+                    let middle = own.horizontal_alignment == HorizontalAlignment::Center;
+                    own.insertion_point.x -= if middle { width / 2.0 } else { width };
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    fn ensure_layer(&mut self) -> Result<()> {
+        if self.document().layers.get(LAYER).is_none() {
+            let config = LayerConfig { name: LAYER.into(), ..Default::default() };
+            self.table(Op::LayerCreate { config })?;
+        }
+        Ok(())
+    }
+
+    /// The objects of the block of `design`, ready for the drawing or a file.
+    fn entities(
+        &mut self,
+        design: &Design,
+        parts: &Layout,
+        logo: Option<&Logo>,
+    ) -> Result<Vec<EntityType>> {
+        let mut made =
+            block::entities(self.document(), design, parts, logo).map_err(|_| too_long())?;
+        self.settle(&mut made)?;
+        Ok(made)
+    }
+
+    fn set_properties(&mut self, properties: &[(String, String)]) -> Result<()> {
+        if properties.is_empty() {
+            return Ok(());
+        }
+        self.table(Op::CustomPropertiesSet { properties: properties.to_vec() })?;
+        Ok(())
+    }
+
+    /// Adds the properties that `design` reads and the drawing does not have.
+    fn ensure_properties(&mut self, design: &Design) -> Result<()> {
+        let own = &self.document().summary_info.custom_properties;
+        // A field does not find a name with spaces around it.
+        let spaced = |name: &str| {
+            name.trim() != name && design.properties().iter().any(|want| same(want, name))
+        };
+        if own.iter().any(|(name, _)| spaced(name)) {
+            let all = own.iter().map(|(name, value)| {
+                let name = if spaced(name) { name.trim() } else { name };
+                (name.to_string(), value.clone())
+            });
+            let custom = Some(all.collect());
+            self.table(Op::DrawingPropertiesSet {
+                title: None,
+                subject: None,
+                author: None,
+                keywords: None,
+                comments: None,
+                revision_number: None,
+                hyperlink_base: None,
+                custom,
+            })?;
+        }
+        let mut missing: Vec<(String, String)> = Vec::new();
+        for want in design.properties() {
+            let known = self.document().summary_info.custom_properties.iter();
+            if !known.chain(&missing).any(|(name, _)| same(name, want)) {
+                missing.push((want.trim().to_string(), String::new()));
+            }
+        }
+        self.set_properties(&missing)
+    }
+
+    /// Makes block `name` of `design`, or makes it again. The references
+    /// follow with [`Writer::sync`].
+    fn write_block(&mut self, name: &str, design: &Design, logo: Option<&Logo>) -> Result<()> {
+        let parts = layout(design).map_err(|error| error.message())?;
+        self.ensure_layer()?;
+        let mut entities = self.entities(design, &parts, logo)?.into_iter();
+        let known = spelled(self.document(), name);
+        let name = known.clone().unwrap_or_else(|| name.to_string());
+        if known.is_some() {
+            let members = self.document().entities_in_block(&name);
+            let members = members
+                .filter(|own| !matches!(own, EntityType::Block(_) | EntityType::BlockEnd(_)))
+                .map(|own| own.common().handle);
+            let members = members.collect();
+            self.remove(members)?;
+        } else if let Some(border) = entities.next() {
+            // A block needs an object of the drawing to begin with.
+            let border = self.add(border)?;
+            self.table(Op::BlockCreate {
+                name: name.clone(),
+                entities: vec![border],
+                base_point: [0.0; 3],
+                erase_originals: true,
+                description: None,
+            })?;
+        }
+        let mut definitions = Vec::new();
+        for entity in entities {
+            let tag = match &entity {
+                EntityType::AttributeDefinition(own) => Some(own.tag.clone()),
+                _ => None,
+            };
+            let handle = self.table(Op::BlockEntityAdd { block: name.clone(), entity })?;
+            definitions.extend(tag.map(|tag| (tag, handle)));
+        }
+        self.table(Op::BlockUnitsSet { name, units: block::units(design) })?;
+        self.ensure_properties(design)?;
+        // Each command makes the program copy the drawing again for the next
+        // question, so all is asked before the first one.
+        let mut lines = Vec::new();
+        for value in &parts.values {
+            // A field wants the name as the drawing spells it.
+            let source = match &value.source {
+                Source::Shared(own) => {
+                    let mut all = self.document().summary_info.custom_properties.iter();
+                    let known = all.find(|(name, _)| same(name, own));
+                    Source::Shared(known.map_or(own, |(name, _)| name).clone())
+                }
+                other => other.clone(),
+            };
+            let host = definitions.iter().find(|(tag, _)| *tag == value.tag);
+            if let (Some(code), Some((_, host))) = (source.code(), host) {
+                // The mark before the command keeps the program from trying
+                // its first word alone, which shows an error. The brackets keep
+                // the quotes at the end of a code.
+                lines.push(format!("' -FIELD {:X} CODE %<{code}>%", host.value()));
+            }
+        }
+        for line in lines {
+            self.run(line)?;
+        }
+        Ok(())
+    }
+
+    /// Gives the references of block `name` the values of its definition. They
+    /// keep what they have by tag.
+    fn sync(&mut self, name: &str) -> Result<()> {
+        let Some(name) = spelled(self.document(), name) else { return Ok(()) };
+        if references(self.document(), &name).next().is_none() {
+            return Ok(());
+        }
+        self.run(format!("ATTSYNC {name}"))
+    }
+
+    /// Makes `attributes` anew, without the fields they had.
+    fn renew(&mut self, attributes: Vec<AttributeEntity>) -> Result<()> {
+        self.remove(attributes.iter().map(|own| own.common.handle).collect())?;
+        for mut own in attributes {
+            own.common.handle = Handle::NULL;
+            own.common.xdictionary_handle = None;
+            self.add(EntityType::AttributeEntity(own))?;
+        }
+        Ok(())
+    }
+
+    /// Gives the attributes of the references to `name` the tags of a changed
+    /// design, so that ATTSYNC finds their values. One that is not shared any
+    /// more keeps what it shows, without its field.
+    fn follow(&mut self, name: &str, change: &Change, new: &Layout) -> Result<()> {
+        let typed: Vec<String> = new
+            .values
+            .iter()
+            .filter(|value| value.source.code().is_none())
+            .map(|value| value.tag.to_uppercase())
+            .collect();
+        let (mut renamed, mut plain, mut gone) = (Vec::new(), Vec::new(), Vec::new());
+        let document = self.document();
+        for own in references(document, name).flat_map(|own| &own.attributes) {
+            let Some(to) = change.tags.get(&own.tag.to_uppercase()) else {
+                gone.push(own.common.handle);
+                continue;
+            };
+            let mut next = own.clone();
+            next.tag.clone_from(to);
+            if typed.contains(to) && has_field(document, own) {
+                plain.push(next);
+            } else if next.tag != own.tag {
+                renamed.push(EntityType::AttributeEntity(next));
+            }
+        }
+        self.remove(gone)?;
+        self.update(renamed)?;
+        self.renew(plain)
+    }
+
+    /// Writes `values` on the title block `handle`. They are plain text.
+    fn set_values(&mut self, handle: Handle, values: &[(String, String)]) -> Result<()> {
+        let document = self.document();
+        let Some(own) = insert(document, handle) else { return Ok(()) };
+        let (mut changed, mut plain) = (Vec::new(), Vec::new());
+        for attribute in &own.attributes {
+            let new = values.iter().find(|(tag, _)| tag.eq_ignore_ascii_case(&attribute.tag));
+            let Some((_, value)) = new else { continue };
+            let mut next = attribute.clone();
+            next.set_value(value.clone());
+            if has_field(document, attribute) {
+                plain.push(next);
+            } else if attribute.get_value() != value {
+                changed.push(EntityType::AttributeEntity(next));
+            }
+        }
+        self.update(changed)?;
+        self.renew(plain)
+    }
+
+    /// Makes the title blocks of `sheets` show the scale of the viewports there.
+    pub fn show_scales(&mut self, sheets: &[TitleSheet]) -> Result<()> {
+        for sheet in sheets {
+            let own = parts(self.document(), &sheet.block);
+            let (Some(own), Some(scale)) = (own, &sheet.scale) else { continue };
+            let values: Vec<_> = scale_tags(&own).map(|tag| (tag, scale.clone())).collect();
+            self.set_values(sheet.insert, &values)?;
+        }
+        Ok(())
+    }
+
+    /// Makes the values on the layouts narrower where their cells ask for it,
+    /// and tells which still do not fit.
+    pub fn fit(&mut self) -> Result<Vec<String>> {
+        let document = self.document();
+        let (sheets, _) = drawing::title_sheets(document);
+        let mut layouts: BTreeMap<String, Option<Layout>> = BTreeMap::new();
+        let mut found: Vec<(String, String, f64, AttributeEntity)> = Vec::new();
+        for sheet in sheets {
+            let block = sheet.block.to_lowercase();
+            let own = layouts.entry(block).or_insert_with(|| parts(document, &sheet.block));
+            let (Some(own), Some(insert)) = (own, insert(document, sheet.insert)) else {
+                continue;
+            };
+            let scale = insert.x_scale().abs();
+            for attribute in &insert.attributes {
+                let value = own.values.iter().find(|v| v.tag.eq_ignore_ascii_case(&attribute.tag));
+                if let Some(value) = value {
+                    let room = value.label.width * scale;
+                    let tag = value.tag.clone();
+                    found.push((sheet.layout.clone(), tag, room, attribute.clone()));
+                }
+            }
+        }
+        let texts = found.iter().map(|(.., own)| (own.get_value().to_string(), own.text_style.clone()));
+        self.measure(texts.collect::<Vec<_>>())?;
+        let (mut lines, mut changed) = (Vec::new(), Vec::new());
+        for (sheet, tag, room, mut own) in found {
+            let width = self.width(own.get_value(), &own.text_style, own.height);
+            let factor = if width > room { room / width } else { 1.0 };
+            if factor < NARROWEST {
+                lines.push(tf!("{}: \"{}\" is too long for its cell.", sheet, tag));
+            }
+            let factor = factor.max(NARROWEST);
+            if (own.width_factor - factor).abs() > 1e-9 {
+                own.width_factor = factor;
+                changed.push(EntityType::AttributeEntity(own));
+            }
+        }
+        self.update(changed)?;
+        Ok(lines)
+    }
+
+    /// Makes the block of `request` again, and its sheets follow.
+    fn change_block(
+        &mut self,
+        request: &BuildRequest,
+        follow: fn(&Layout, &Layout) -> Change,
+    ) -> Result<()> {
+        let new = layout(&request.design).map_err(|error| error.message())?;
+        self.set_properties(&request.shared)?;
+        if let Some(old) = parts(self.document(), &request.name) {
+            self.follow(&request.name, &follow(&old, &new), &new)?;
+        }
+        self.write_block(&request.name, &request.design, request.logo.as_ref())?;
+        self.sync(&request.name)?;
+        let (mut sheets, _) = drawing::title_sheets(self.document());
+        sheets.retain(|sheet| same_block(&sheet.block, &request.name));
+        self.show_scales(&sheets)
+    }
+
+    /// Gives layout `name` a page of the size of `design`. `anew` also gives it
+    /// the units of the drawing and the scale 1:1.
+    fn set_page(&mut self, name: &str, design: &Design, anew: bool) -> Result<()> {
+        let document = self.document();
+        let own = page::layout(document, name).ok_or_else(|| no_layout(name))?;
+        let units = match page::is_imperial(document) {
+            Some(true) => PaperUnits::Inches,
+            _ => PaperUnits::Millimeters,
+        };
+        let size = design.sheet.size_mm();
+        let (texts, reals, ints) = page::setup(own, size, anew.then_some(units));
+        self.table(Op::LayoutSetPlotSettings { name: name.into(), texts, reals, ints })?;
+        Ok(())
+    }
+
+    /// Puts a title block on a layout. One that is there goes, and its values
+    /// with the same names come along.
+    fn put(&mut self, request: &PlaceRequest, name: &str, design: &Design) -> Result<()> {
+        let new = layout(design).map_err(|error| error.message())?;
+        let tab = request.layout.as_str();
+        if request.new {
+            self.table(Op::LayoutCreate { name: tab.into() })?;
+        }
+        let own = page::layout(self.document(), tab).ok_or_else(|| no_layout(tab))?;
+        if request.new || page::page_mm(own).is_none() {
+            self.set_page(tab, design, true)?;
+        } else if request.page {
+            self.set_page(tab, design, false)?;
+        }
+        self.table(Op::LayoutSetCurrent { name: tab.into() })?;
+        let document = self.document();
+        let mut values = Values::new();
+        let (mut sheets, _) = drawing::title_sheets(document);
+        sheets.retain(|sheet| sheet.layout == tab);
+        for sheet in &sheets {
+            if let Some(old) = parts(document, &sheet.block) {
+                values.extend(carry(&old, &new, &sheet.values).0);
+            }
+        }
+        values.extend(request.values.clone());
+        self.remove(sheets.iter().map(|sheet| sheet.insert).collect())?;
+
+        let own = page::layout(self.document(), tab).ok_or_else(|| no_layout(tab))?;
+        let (record, unit) = (own.block_record, page::units_in_mm(own));
+        let (x, y) = page::paper_corner(own);
+        self.ensure_layer()?;
+        let block = spelled(self.document(), name).unwrap_or_else(|| name.to_string());
+        let mut entity = Insert::new(&block, Vector3::new(x, y, 0.0));
+        entity.common.layer = LAYER.to_string();
+        // The block is in the units of the design, and the page keeps its own.
+        let scale = design.sheet.units.to_mm(1.0) * unit;
+        entity.set_scale_unchecked(scale, scale, scale);
+        let handle = self.add(EntityType::Insert(entity))?;
+        let placed = insert(self.document(), handle).map(|own| own.common.owner_handle);
+        if placed != Some(record) {
+            return Err(tf!("Leave the viewport of sheet \"{}\" first.", tab));
+        }
+        self.sync(&block)?;
+        let typed: Vec<(String, String)> = new
+            .values
+            .iter()
+            .filter(|value| value.source.is_typed())
+            .filter_map(|value| {
+                let tag = value.tag.to_uppercase();
+                let own = values.get(&tag)?.clone();
+                Some((tag, own))
+            })
+            .collect();
+        self.set_values(handle, &typed)?;
+        if request.new {
+            self.first_view(design, new.free, (x, y), unit)?;
+        }
+        let (mut sheets, _) = drawing::title_sheets(self.document());
+        sheets.retain(|sheet| sheet.insert == handle);
+        self.show_scales(&sheets)
+    }
+
+    /// The first viewport of a new layout, which is on the screen: all of the
+    /// model in `free`, at the largest scale of the list that shows it all.
+    fn first_view(
+        &mut self,
+        design: &Design,
+        free: Rect,
+        corner: (f64, f64),
+        unit: f64,
+    ) -> Result<()> {
+        let mm = design.sheet.units.to_mm(1.0);
+        let gap = 5.0_f64.min(free.w.min(free.h) * mm * 0.1);
+        let size = |own: f64| (own * mm - 2.0 * gap) * unit;
+        let (width, height) = (size(free.w), size(free.h));
+        let model = self.extents().map(|(min, max)| {
+            let middle = ((min.0 + max.0) / 2.0, (min.1 + max.1) / 2.0);
+            (middle, (max.0 - min.0, max.1 - min.1))
+        });
+        let document = self.document();
+        let (target, (scale, factor)) = match model {
+            Some((target, (w, h))) => {
+                let most = (width / w.max(1e-9)).min(height / h.max(1e-9));
+                (target, page::best_scale(document, most))
+            }
+            // With nothing to show yet the view stays free to move.
+            None => ((0.0, 0.0), (Some("1:1".to_string()), page::paper_in_unit(document) * unit)),
+        };
+        let mut view = Viewport::new();
+        view.center = Vector3::new(
+            corner.0 + (free.x + free.w / 2.0) * mm * unit,
+            corner.1 + (free.y + free.h / 2.0) * mm * unit,
+            0.0,
+        );
+        (view.width, view.height) = (width, height);
+        view.view_height = height / factor;
+        let handle = self.add(EntityType::Viewport(Box::new(view)))?;
+        // The program links the scale of the notes when a command sets the
+        // scale inside the viewport. A new layout has only this one.
+        self.run("MSPACE".into())?;
+        let named = scale.as_deref().filter(|own| !own.contains(char::is_whitespace));
+        let set = match named {
+            Some(name) => self.run(format!("CANNOSCALE {name}")),
+            None => self
+                .run("CANNOSCALE 1:1".into())
+                .and_then(|()| self.run(format!("ZOOM {factor:.12}XP"))),
+        };
+        self.run("PSPACE".into())?;
+        set?;
+        let Some(EntityType::Viewport(own)) = self.document().get_entity(handle).cloned() else {
+            return Err(refused(t!("an object cannot be changed")));
+        };
+        let mut own = own;
+        own.view_target = Vector3::new(target.0, target.1, 0.0);
+        own.view_center = Vector3::ZERO;
+        own.view_height = own.height / factor;
+        own.status.locked = model.is_some();
+        self.update(vec![EntityType::Viewport(own)])
+    }
+
+    /// The corners of what is in the model.
+    fn extents(&mut self) -> Option<((f64, f64), (f64, f64))> {
+        let corner = |host: &dyn HostApi, name: &str| {
+            let Some(HostSettingValue::Text(own)) = host.system_variable(name) else {
+                return None;
+            };
+            let mut own = own.split(',').map(|n| n.trim().parse::<f64>().ok());
+            Some((own.next()??, own.next()??))
+        };
+        let min = corner(self.host, "EXTMIN")?;
+        let max = corner(self.host, "EXTMAX")?;
+        let all = [min.0, min.1, max.0, max.1];
+        let (w, h) = (max.0 - min.0, max.1 - min.1);
+        // An empty model has corners that are turned round, or none.
+        let some = all.iter().all(|n| n.is_finite() && n.abs() < 1e19);
+        (some && w >= 0.0 && h >= 0.0 && w.max(h) > 1e-9).then_some((min, max))
+    }
+}
+
+fn no_layout(name: &str) -> String {
+    tf!("Layout \"{}\" is not in the drawing.", name)
+}
+
+fn too_long() -> String {
+    t!("The design has too many cells to be kept. Remove some.").into_owned()
+}
+
+/// Why no title block can change now. Nothing changes while this is found out.
+pub fn barrier(host: &mut dyn HostApi) -> Option<String> {
+    // The program tells only by an error whether scripts may run commands, and
+    // Enter does nothing while no command waits for it.
+    let scripts = host.run_command(CommandRequest::Enter);
+    if scripts.is_err_and(|error| error.contains("SCRIPTCOMMANDS")) {
+        return Some(
+            t!("Type SCRIPTCOMMANDS 1 on the command line first: the title blocks need commands of the program.")
+                .into_owned(),
+        );
+    }
+    let document = host.document();
+    let ordinary = document.block_records.iter().find(|own| {
+        !own.name.starts_with('*') && !own.name.contains('|') && !own.flags.is_xref
+    });
+    if let Some(name) = ordinary.map(|own| own.name.clone()) {
+        // Always refused, as a block cannot hold itself, but an open block
+        // editor is refused first and with other words.
+        let entity = EntityType::Insert(Insert::new(&name, Vector3::ZERO));
+        let probe = host.table_operation(Op::BlockEntityAdd { block: name, entity });
+        if probe.is_err_and(|error| error.contains("block editor")) {
+            return Some(t!("Close the block editor first.").into_owned());
+        }
+    }
+    let document = host.document();
+    let (mut sheets, loose) = drawing::title_sheets(document);
+    sheets.extend(loose);
+    drawing::locked(document, &sheets)
+}
+
+fn ready(host: &mut dyn HostApi) -> Result<()> {
+    barrier(host).map_or(Ok(()), Err)
+}
+
+/// Carries out Finish of the wizard, and returns what to tell.
+pub fn build(host: &mut dyn HostApi, request: &BuildRequest) -> Result<Vec<String>> {
+    let parts = layout(&request.design).map_err(|error| error.message())?;
+    store::to_pieces(&request.design).map_err(|_| too_long())?;
+    // Also for a file: the program measures its texts.
+    ready(host)?;
+    let mut lines = Vec::new();
+    // First: when it fails, the drawing has not changed.
+    if let Some(folder) = &request.library {
+        let path = library::path(folder, &request.name);
+        if is_open(host, &path) {
+            return Err(t!("Cannot write to the current drawing file.").into_owned());
+        }
+        let entities = step(host, |own| {
+            own.entities(&request.design, &parts, request.logo.as_ref())
+        })?;
+        let source = host.document();
+        library::write(source, folder, &request.name, &request.design, &parts, entities)?;
+        lines.push(tf!("Title block saved: {}", path.display()));
+    }
+    if request.to_drawing {
+        let long = step(host, |own| {
+            if request.change {
+                own.change_block(request, change)?;
+                return own.fit();
+            }
+            own.write_block(&request.name, &request.design, request.logo.as_ref())?;
+            Ok(Vec::new())
+        })?;
+        lines.push(tf!("Title block \"{}\" is in the drawing.", request.name));
+        lines.extend(long);
+    }
+    Ok(lines)
+}
+
+/// Whether the drawing in front is the file `path`. The program does not tell
+/// a plugin of the files in other tabs.
+fn is_open(host: &dyn HostApi, path: &Path) -> bool {
+    host.document_path(host.tab_id())
+        .is_some_and(|own| library::same_path(&own, path))
+}
+
+/// Puts a title block on a sheet and fills it in.
+pub fn place(host: &mut dyn HostApi, request: &PlaceRequest) -> Result<Vec<String>> {
+    ready(host)?;
+    let (name, design) = match &request.from {
+        Origin::Drawing(name) => {
+            let own = block::design_of(host.document().entities_in_block(name));
+            let Some(Ok(design)) = own else {
+                return Err(tf!("\"{}\" is not a title block.", name));
+            };
+            (name.clone(), design)
+        }
+        Origin::New(name, block) => (name.clone(), block.design.clone()),
+        Origin::Update(request) => (request.name.clone(), request.design.clone()),
+    };
+    layout(&design).map_err(|error| error.message())?;
+    let mut lines = step(host, |own| {
+        match &request.from {
+            Origin::Drawing(_) => {}
+            Origin::New(name, block) => own.write_block(name, &design, block.logo.as_ref())?,
+            Origin::Update(request) => own.change_block(request, replaced)?,
+        }
+        own.set_properties(&request.shared)?;
+        own.put(request, &name, &design)?;
+        own.fit()
+    })?;
+    lines.insert(0, tf!("Title block \"{}\" is on sheet \"{}\".", name, request.layout));
+    Ok(lines)
+}
+
+/// Writes shared values and the values of sheets.
+pub fn values(host: &mut dyn HostApi, request: &ValuesRequest) -> Result<Vec<String>> {
+    ready(host)?;
+    step(host, |own| {
+        own.set_properties(&request.shared)?;
+        for (insert, values) in &request.sheets {
+            own.set_values(*insert, values)?;
+        }
+        own.fit()
+    })
+}
+
+/// Adds a revision to the title blocks `inserts`.
+pub fn revise(
+    host: &mut dyn HostApi,
+    inserts: &[Handle],
+    revision: &[String; 4],
+) -> Result<Vec<String>> {
+    ready(host)?;
+    step(host, |own| {
+        let (sheets, _) = drawing::title_sheets(own.document());
+        for sheet in sheets.iter().filter(|sheet| inserts.contains(&sheet.insert)) {
+            let design = block::design_of(own.document().entities_in_block(&sheet.block));
+            if let Some(Ok(design)) = design {
+                let values = add_revision(&sheet.values, design.revision_rows(), revision);
+                own.set_values(sheet.insert, &values)?;
+            }
+        }
+        own.fit()
+    })
+}
+
+/// Makes the sheets that show a wrong scale show the right one, and returns
+/// how many did.
+pub fn scales(host: &mut dyn HostApi) -> Result<usize> {
+    ready(host)?;
+    let document = host.document();
+    let (mut sheets, _) = drawing::title_sheets(document);
+    sheets.retain(|sheet| {
+        parts(document, &sheet.block).is_some_and(|own| sheet.wrong_scale(&own).is_some())
+    });
+    if !sheets.is_empty() {
+        step(host, |own| {
+            own.show_scales(&sheets)?;
+            own.fit()
+        })?;
+    }
+    Ok(sheets.len())
+}
