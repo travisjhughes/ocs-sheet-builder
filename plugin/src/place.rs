@@ -1,7 +1,8 @@
-//! The window that puts a title block on a sheet and fills it in
-//! (TITLEBLOCKPLACE).
+//! The window that sets up a sheet: its title block with the values, its page
+//! and its viewports (TITLEBLOCKPLACE).
 
 use std::collections::BTreeMap;
+use std::iter::once;
 
 use ocs_plugin_api::dialog::{ControlWidth, DialogControl, VerticalAlign};
 
@@ -9,8 +10,8 @@ use crate::drawing::{lost_lines, shared_values, Block, Drawing, TitleSheet};
 use crate::form::{danger, group, line, note, sketch, Form};
 use crate::frames::Arrangement;
 use crate::library;
-use crate::page::Room;
-use crate::preview::Preview;
+use crate::page::{bare_free, bare_page, Present, Room};
+use crate::preview::{self, Preview};
 use crate::questions;
 use crate::title_block::block::{same, same_block};
 use crate::title_block::change::{carry, replaced, Change, Join, Values};
@@ -21,6 +22,8 @@ use crate::wizard::BuildRequest;
 /// A title block to place.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Choice {
+    /// A sheet with viewports only.
+    None,
     Drawing(String),
     Library(String),
 }
@@ -44,6 +47,11 @@ pub enum Msg {
     Name(String),
     Page(bool),
     Fit(bool),
+    Arrange(Arrangement),
+    /// The view template of a viewport.
+    Template(usize, Option<String>),
+    /// The scale of a viewport; none for the one that shows all of the model.
+    Scale(usize, Option<String>),
     Value(String, String),
     Shared(String, String),
     /// The value of a property that sheets had their own of.
@@ -76,7 +84,8 @@ pub struct ViewRequest {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct PlaceRequest {
-    pub from: Origin,
+    /// None for a sheet without a title block.
+    pub from: Option<Origin>,
     pub layout: String,
     pub new: bool,
     pub page: bool,
@@ -97,6 +106,11 @@ pub struct State {
     name: String,
     page: bool,
     fit: bool,
+    /// What the user chose, if anything.
+    arrange: Option<Arrangement>,
+    /// The template and the scale of each viewport, also of those that the
+    /// arrangement does not have now.
+    views: Vec<(Option<String>, Option<String>)>,
     values: Values,
     shared: BTreeMap<String, String>,
     joined: Vec<(String, String)>,
@@ -113,26 +127,40 @@ impl State {
         let choice = block
             .and_then(|name| drawing.block(name))
             .or(drawing.blocks.first())
-            .map(|block| Choice::Drawing(block.name.clone()));
+            .map_or(Choice::None, |block| Choice::Drawing(block.name.clone()));
         let names: Vec<String> = drawing
             .layouts
             .iter()
             .map(|(name, _)| name.clone())
             .collect();
-        Self {
+        let most = Arrangement::ALL.iter().map(|own| own.count()).max().unwrap_or(0);
+        let mut own = Self {
             layout: names.iter().find(|name| *name == current).cloned(),
             name: Drawing::free_name(&t!("Sheet"), &names),
-            choice,
+            choice: Some(choice),
             loaded: None,
             clash: None,
             page: true,
             fit: true,
+            arrange: None,
+            views: vec![(None, None); most],
             values: Values::new(),
             shared: BTreeMap::new(),
             joined: Vec::new(),
             accept_loss: false,
             error: None,
             drawing,
+        };
+        own.keep_title_block();
+        own
+    }
+
+    /// A sheet that has a title block does not go without one: to take it away
+    /// is not the work of this window.
+    fn keep_title_block(&mut self) {
+        if let (Some(Choice::None), Some(sheet)) = (&self.choice, self.present()) {
+            let own = self.drawing.block(&sheet.block);
+            self.choice = own.map(|own| Choice::Drawing(own.name.clone()));
         }
     }
 
@@ -164,10 +192,16 @@ impl State {
                 self.layout = layout;
                 // The form shows what that sheet has.
                 self.values.clear();
+                self.keep_title_block();
             }
             M::Name(name) => self.name = name,
             M::Page(page) => self.page = page,
             M::Fit(fit) => self.fit = fit,
+            M::Arrange(own) => self.arrange = Some(own),
+            M::Template(n, own) => self.views[n].0 = own,
+            // That of the template is no choice of the user.
+            M::Scale(n, _) if self.template_scale(n).is_some() => {}
+            M::Scale(n, own) => self.views[n].1 = own,
             M::Value(tag, value) => {
                 self.values.insert(tag, value);
             }
@@ -224,7 +258,7 @@ impl State {
                 let (w, h) = design.sheet.size_mm();
                 (page.0 - w).abs() > 0.5 || (page.1 - h).abs() > 0.5
             }
-            (_, None) => self.layout.is_some(),
+            (Some(_), None) => self.layout.is_some(),
             (None, _) => false,
         }
     }
@@ -236,6 +270,72 @@ impl State {
             (Some(windows), Some(design), Some(parts)) => windows.room(parts.free_mm(design)),
             _ => Room::Enough,
         }
+    }
+
+    /// The page of the sheet without a title block, and whether it is in
+    /// inches.
+    fn bare(&self) -> ((f64, f64), bool) {
+        let own = self.layout.as_ref().filter(|name| !self.drawing.fresh.contains(*name));
+        own.and_then(|name| {
+            let (_, page) = self.drawing.layouts.iter().find(|(own, _)| own == name)?;
+            Some(((*page)?, self.drawing.inch_pages.contains(name)))
+        })
+        .unwrap_or((bare_page(self.drawing.inches), self.drawing.inches))
+    }
+
+    /// The space for the viewports, all as left, bottom, right and top in
+    /// millimetres from the corner of the paper.
+    fn free(&self) -> Option<[f64; 4]> {
+        if self.choice == Some(Choice::None) {
+            let (size, inches) = self.bare();
+            return Some(bare_free(size, inches));
+        }
+        Some(self.parts()?.free_mm(self.design()?))
+    }
+
+    /// The arrangement of the viewports; none when the layout has viewports of
+    /// the user, which stay.
+    fn arrangement(&self) -> Option<Arrangement> {
+        let first = match self.layout.as_ref().map(|name| self.drawing.present.get(name)) {
+            Some(Some(Present::Kept)) => return None,
+            // The user can have it so on purpose.
+            Some(None | Some(Present::Nothing)) => Arrangement::None,
+            None | Some(Some(Present::Unopened | Present::First(_))) => Arrangement::One,
+        };
+        Some(self.arrange.unwrap_or(first))
+    }
+
+    /// The scale that the template of viewport `n` gives it.
+    fn template_scale(&self, n: usize) -> Option<&String> {
+        let name = self.views[n].0.as_ref()?;
+        self.drawing.templates.iter().find(|own| own.name == *name)?.scale.as_ref()
+    }
+
+    /// The scales to choose from for viewport `n`.
+    fn scale_options(&self, n: usize) -> Vec<(Option<String>, String)> {
+        let own = |name: &String| (Some(name.clone()), name.clone());
+        match self.template_scale(n) {
+            Some(name) => vec![own(name)],
+            None => once((None, t!("Automatic").into_owned()))
+                .chain(self.drawing.scales.iter().map(own))
+                .collect(),
+        }
+    }
+
+    /// The viewports to make; none when those of the layout stay.
+    fn view_requests(&self) -> Result<Option<Vec<ViewRequest>>, String> {
+        let (Some(arrangement), Some(free)) = (self.arrangement(), self.free()) else {
+            return Ok(None);
+        };
+        let frames = arrangement.frames(free).ok_or_else(|| {
+            t!("The viewports would be too small. Choose fewer of them.").into_owned()
+        })?;
+        let views = frames.into_iter().enumerate().map(|(n, frame)| {
+            let (template, scale) = self.views[n].clone();
+            let scale = scale.filter(|_| self.template_scale(n).is_none());
+            ViewRequest { frame, template, scale }
+        });
+        Ok(Some(views.collect()))
     }
 
     /// The title block that is on the layout.
@@ -340,14 +440,15 @@ impl State {
     pub fn request(&self) -> Result<PlaceRequest, String> {
         let from = match (&self.choice, &self.loaded) {
             (None, _) => return Err(t!("Choose a title block.").into_owned()),
-            (Some(Choice::Drawing(name)), _) => Origin::Drawing(name.clone()),
+            (Some(Choice::None), _) => None,
+            (Some(Choice::Drawing(name)), _) => Some(Origin::Drawing(name.clone())),
             (Some(Choice::Library(_)), None) => {
                 return Err(t!("Choose a title block.").into_owned());
             }
             (Some(Choice::Library(_)), Some(loaded)) => {
                 let name = loaded.name.clone();
                 let ours = self.drawing.block(&name).is_some();
-                match (self.clashes(), self.clash) {
+                Some(match (self.clashes(), self.clash) {
                     (false, _) if ours => Origin::Drawing(name),
                     (false, _) => Origin::New(name, Box::new(loaded.clone())),
                     (true, None) => {
@@ -370,7 +471,7 @@ impl State {
                         shared: shared_values(self.joins())?,
                     })),
                     (true, _) => Origin::Drawing(name),
-                }
+                })
             }
         };
         if let Some(Err(error)) = self.design().map(layout) {
@@ -397,14 +498,15 @@ impl State {
         if !self.losses().is_empty() && !self.accept_loss {
             return Err(t!("Confirm that the values listed here can be removed.").into_owned());
         }
-        let free = self.design().zip(self.parts()).map(|(design, parts)| parts.free_mm(design));
-        let views = free.filter(|_| new).map(|free| {
-            let frames = Arrangement::One.frames(free).ok_or_else(|| {
-                t!("The viewports would be too small. Choose fewer of them.").into_owned()
-            })?;
-            let view = |frame| ViewRequest { frame, template: None, scale: None };
-            Ok::<_, String>(frames.into_iter().map(view).collect())
+        let views = self.view_requests()?;
+        // The layout has no viewport of the program that could go.
+        let none = views.as_ref().is_none_or(|own| {
+            let present = self.layout.as_ref().and_then(|own| self.drawing.present.get(own));
+            own.is_empty() && !matches!(present, Some(Present::First(_)))
         });
+        if from.is_none() && !new && none {
+            return Err(t!("Choose a title block or an arrangement of viewports.").into_owned());
+        }
         let (shared, own) = self.rows();
         Ok(PlaceRequest {
             from,
@@ -412,7 +514,7 @@ impl State {
             new,
             page: self.page && self.other_page(),
             fit: self.fit,
-            views: views.transpose()?,
+            views,
             values: own
                 .into_iter()
                 .map(|(tag, _, value)| (tag, value))
@@ -435,6 +537,9 @@ impl State {
             .iter()
             .map(|block| (Choice::Drawing(block.name.clone()), block.name.clone()))
             .collect();
+        if self.present().is_none() {
+            blocks.insert(0, (Choice::None, t!("None").into_owned()));
+        }
         let files = drawing.files.iter();
         blocks.extend(files.map(|own| (Choice::Library(own.clone()), tf!("Library: \"{}\"", own))));
         let label = t!("Title block");
@@ -458,11 +563,18 @@ impl State {
         if self.layout.is_none() {
             top.push(form.text("name", &t!("Name"), &self.name, Msg::Name));
         }
+        let arrangement = self.arrangement();
+        if let Some(own) = &arrangement {
+            let options = Arrangement::ALL.iter().map(|own| (*own, own.label())).collect();
+            let label = t!("Viewports");
+            top.push(form.choice("arrange", &label, options, Some(own), Msg::Arrange));
+        }
         let mut controls = Vec::new();
         if clashes {
             controls.push(danger(t!("The drawing has a different block with this name.")));
         }
         controls.push(group("place", None, top));
+        controls.extend(self.view_controls(form, arrangement.map_or(0, Arrangement::count)));
         if self.present().is_some() {
             controls.push(note(t!(
                 "It takes the place of the title block on this sheet. Values with the same name stay."
@@ -472,7 +584,8 @@ impl State {
             let label = t!("Give the sheet the paper size of the title block");
             controls.push(form.check("page", &label, self.page, Some(Msg::Page)));
         }
-        match self.room() {
+        let room = if arrangement.is_some() { Room::Enough } else { self.room() };
+        match room {
             Room::Enough => {}
             Room::Fit(_) => {
                 let label = t!("Make the viewport fit in the free space");
@@ -485,10 +598,41 @@ impl State {
         controls
     }
 
+    /// The template and the scale of the first `count` viewports.
+    fn view_controls(&self, form: &mut Form<Msg>, count: usize) -> Vec<DialogControl> {
+        let mut groups = Vec::new();
+        if count == 0 {
+            return groups;
+        }
+        let label = |n: usize| tf!("View {}", n + 1);
+        if !self.drawing.templates.is_empty() {
+            let own = (0..count).map(|n| {
+                let names = self.drawing.templates.iter();
+                let names = names.map(|own| (Some(own.name.clone()), own.name.clone()));
+                let options = once((None, t!("None").into_owned())).chain(names).collect();
+                let send = move |own| Msg::Template(n, own);
+                let id = format!("template_{}", n + 1);
+                form.choice(&id, &label(n), options, Some(&self.views[n].0), send)
+            });
+            let own = own.collect();
+            groups.push(group("templates", Some(t!("View template").into_owned()), own));
+        }
+        let own = (0..count).map(|n| {
+            let locked = self.template_scale(n).cloned();
+            let picked = locked.or_else(|| self.views[n].1.clone());
+            let send = move |own| Msg::Scale(n, own);
+            let id = format!("scale_{}", n + 1);
+            form.choice(&id, &label(n), self.scale_options(n), Some(&picked), send)
+        });
+        let own = own.collect();
+        groups.push(group("scales", Some(t!("Scale").into_owned()), own));
+        groups
+    }
+
     pub fn form(&self) -> Form<Msg> {
         const PICTURE: (f32, f32) = (440.0, 420.0);
-        let title = t!("Place a title block");
-        let mut form = Form::new(&title, &t!("Place"), &t!("Cancel"), 900.0);
+        let accept = if self.layout.is_none() { t!("Create") } else { t!("Set up") };
+        let mut form = Form::new(&t!("Set up a sheet"), &accept, &t!("Cancel"), 900.0);
         form.accept(Msg::Apply);
         let mut left = self.choices(&mut form);
         let (joins, losses) = (self.joins(), self.losses());
@@ -520,7 +664,13 @@ impl State {
             left.push(group("own", Some(t!("On this sheet").into_owned()), rows));
         }
         // Shown as the sheet gets it.
-        let items = self.design().map_or(Vec::new(), |design| {
+        let frames = self.arrangement().zip(self.free());
+        let frames = frames.and_then(|(own, free)| own.frames(free)).unwrap_or_default();
+        let bare = || match self.choice {
+            Some(Choice::None) => preview::page(self.bare().0, &frames, PICTURE),
+            _ => Vec::new(),
+        };
+        let items = self.design().map_or_else(bare, |design| {
             let own = Preview {
                 design,
                 has_logo: true,
@@ -528,6 +678,7 @@ impl State {
                 problem: None,
                 near: false,
                 values: Some(self.shown_values()),
+                frames: frames.clone(),
             };
             own.items(PICTURE)
         });
@@ -542,5 +693,103 @@ impl State {
         let problem = self.error.clone().or(self.request().err());
         form.push(line("problem", problem.unwrap_or_default()));
         form
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::page::{Present, Template};
+    use crate::paper::{catalog, Orientation};
+    use crate::title_block::{Sheet, Style};
+
+    fn block(name: &str, sheet: Sheet) -> Block {
+        let design = Design::start("a".into(), sheet, Style::BottomStrip);
+        Block { name: name.into(), design, logo: None, by_hand: false }
+    }
+
+    fn a_block() -> Block {
+        block("Company", Sheet::new(&catalog()[0], Orientation::Landscape))
+    }
+
+    fn templates() -> Vec<Template> {
+        let own = |name: &str, scale: Option<&str>| Template {
+            name: name.into(),
+            scale: scale.map(str::to_string),
+        };
+        vec![own("T1", None), own("Floor plan", Some("1:100"))]
+    }
+
+    fn drawing(blocks: Vec<Block>) -> Drawing {
+        Drawing {
+            blocks,
+            templates: templates(),
+            scales: vec!["1:100".into(), "1:50".into()],
+            ..Drawing::default()
+        }
+    }
+
+    #[test]
+    fn the_window_starts_on_none_without_title_blocks() {
+        assert_eq!(State::new(drawing(vec![]), None, "").choice, Some(Choice::None));
+        let own = State::new(drawing(vec![a_block()]), None, "");
+        assert_eq!(own.choice, Some(Choice::Drawing("Company".into())));
+    }
+
+    #[test]
+    fn a_template_with_a_scale_locks_the_scale() {
+        let mut own = State::new(drawing(vec![a_block()]), None, "");
+        own.edit(Msg::Scale(0, Some("1:50".into())));
+        own.edit(Msg::Template(0, Some("Floor plan".into())));
+        assert_eq!(own.scale_options(0), [(Some("1:100".to_string()), "1:100".to_string())]);
+        // A click on the only row is no choice for later.
+        own.edit(Msg::Scale(0, Some("1:100".into())));
+        let view = own.request().unwrap().views.unwrap().remove(0);
+        assert_eq!((view.template.as_deref(), view.scale), (Some("Floor plan"), None));
+        own.edit(Msg::Template(0, Some("T1".into())));
+        assert_eq!(own.scale_options(0).len(), 3);
+        assert_eq!(own.request().unwrap().views.unwrap()[0].scale.as_deref(), Some("1:50"));
+    }
+
+    #[test]
+    fn choices_of_a_view_come_back_with_the_arrangement() {
+        let mut own = State::new(drawing(vec![a_block()]), None, "");
+        own.edit(Msg::Arrange(Arrangement::Four));
+        own.edit(Msg::Scale(3, Some("1:50".into())));
+        own.edit(Msg::Arrange(Arrangement::One));
+        assert_eq!(own.request().unwrap().views.unwrap().len(), 1);
+        own.edit(Msg::Arrange(Arrangement::Four));
+        assert_eq!(own.request().unwrap().views.unwrap()[3].scale.as_deref(), Some("1:50"));
+    }
+
+    #[test]
+    fn too_many_views_are_refused() {
+        let mut own = State::new(drawing(vec![]), None, "");
+        own.drawing.layouts = vec![("Small".into(), Some((80.0, 60.0)))];
+        own.drawing.present.insert("Small".into(), Present::Nothing);
+        own.edit(Msg::Layout(Some("Small".into())));
+        assert_eq!(own.arrangement(), Some(Arrangement::None));
+        assert!(own.request().is_err(), "there is nothing to do");
+        own.edit(Msg::Arrange(Arrangement::One));
+        assert_eq!(own.request().unwrap().views.unwrap()[0].frame, [14.0, 14.0, 66.0, 46.0]);
+        own.edit(Msg::Arrange(Arrangement::Four));
+        assert!(own.request().unwrap_err().contains("too small"));
+    }
+
+    #[test]
+    fn the_margin_without_a_title_block_goes_by_the_page() {
+        let mut own = State::new(drawing(vec![]), None, "");
+        assert_eq!(own.free(), Some([10.0, 10.0, 287.0, 200.0]));
+        own.drawing.inches = true;
+        assert!((own.free().unwrap()[2] - 266.7).abs() < 1e-9);
+        // A layout in use has a page of its own.
+        own.drawing.layouts = vec![("A3".into(), Some((420.0, 297.0)))];
+        own.drawing.present.insert("A3".into(), Present::Nothing);
+        own.edit(Msg::Layout(Some("A3".into())));
+        assert_eq!(own.free(), Some([10.0, 10.0, 410.0, 287.0]));
+        own.drawing.inch_pages.insert("A3".into());
+        assert!((own.free().unwrap()[0] - 12.7).abs() < 1e-9);
+        own.drawing.fresh.insert("A3".into());
+        assert!((own.free().unwrap()[2] - 266.7).abs() < 1e-9, "it gets the page of a new one");
     }
 }

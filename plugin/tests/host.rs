@@ -301,7 +301,7 @@ fn a_beginner_goes_from_the_wizard_to_a_filled_sheet() {
         host.all(&["submit"]);
     }
     host.all(&["name=Büro A", "submit"]);
-    assert_eq!(host.title(), "Place a title block");
+    assert_eq!(host.title(), "Set up a sheet");
     host.all(&["name=S-01", "shared_0=Tower", "value_TITLE_1=50% \"plan\" of it", "submit"]);
     assert!(host.window().is_null());
     let own = host.insert("S-01");
@@ -517,6 +517,8 @@ fn a_viewport_keeps_what_someone_chose() {
     host.line([10_000.0, 5_000.0]);
     host.build("Company", &[]);
     open_layout1(&mut host);
+    let view = first_view(&mut host);
+    move_view(&mut host, &view);
     place_on_layout1(&mut host, &["fit=0"]);
     let view = host.views("Layout1").remove(0);
     assert!(sides(&view)[1] < 40.0, "it was not to change");
@@ -885,6 +887,12 @@ fn first_view(host: &mut Host) -> Value {
     all.remove(0)
 }
 
+/// Moves a viewport a little, which makes it one of the user.
+fn move_view(host: &mut Host, view: &Value) {
+    let x = view["properties"]["center"]["x"].as_f64().unwrap();
+    host.set(&view["handle"], &[("/center/x", json!(x + 5.0))]);
+}
+
 /// The list of the program gives 1:96 as 1/96 of the unit of the page, whatever
 /// that is. On paper it is that only in inches. Both are a choice.
 #[test]
@@ -916,6 +924,8 @@ fn a_viewport_that_does_not_move_keeps_the_units_of_its_page() {
     host.line([1200.0, 600.0]);
     host.build("Company", &["paper=ANSI D (22.00 × 34.00 in)"]);
     open_layout1(&mut host);
+    let view = first_view(&mut host);
+    move_view(&mut host, &view);
     let before = sides(&first_view(&mut host));
     place_on_layout1(&mut host, &["page=1", "fit=0"]);
     assert_eq!(sides(&host.views("Layout1")[0]), before);
@@ -1368,4 +1378,224 @@ fn a_dxf_file_keeps_the_title_blocks() {
     let view = host.views("S-01").remove(0);
     host.scale(&view, 73.0);
     assert_eq!(host.value("S-01", "SCALE"), "1:73");
+}
+
+/// The paper units for one unit of the model in each viewport of the drawing,
+/// from left to right and then down.
+fn factors(host: &mut Host) -> Vec<f64> {
+    let mut all = host.query("Viewport");
+    all.retain(|own| own["properties"]["id"] != 1);
+    all.sort_by(|a, b| {
+        let ([ax, _, _, ay], [bx, _, _, by]) = (sides(a), sides(b));
+        by.round().total_cmp(&ay.round()).then(ax.total_cmp(&bx))
+    });
+    let own = |view: &Value, key: &str| view["properties"][key].as_f64().unwrap();
+    all.iter().map(|view| own(view, "height") / own(view, "view_height")).collect()
+}
+
+fn near(own: &[f64], right: &[f64]) -> bool {
+    own.len() == right.len() && own.iter().zip(right).all(|(a, b)| (a / b - 1.0).abs() < 1e-6)
+}
+
+/// The names in list `id` of the window.
+fn options(host: &mut Host, id: &str) -> Vec<String> {
+    fn find(value: &Value, id: &str) -> Option<Value> {
+        match value {
+            Value::Object(own) if own.get("id").is_some_and(|own| own == id) && own.contains_key("options") => {
+                Some(own["options"].clone())
+            }
+            Value::Object(own) => own.values().find_map(|own| find(own, id)),
+            Value::Array(own) => own.iter().find_map(|own| find(own, id)),
+            _ => None,
+        }
+    }
+    let window = host.window();
+    let own = find(&window, id).unwrap_or_default();
+    own.as_array().into_iter().flatten().map(|own| own.as_str().unwrap().to_string()).collect()
+}
+
+/// A page without a title block goes by the drawing, not by the program.
+#[test]
+fn a_sheet_without_a_title_block() {
+    for (inches, page, right) in [
+        (false, (297.0, 210.0), [15.0, 15.0, 282.0, 195.0]),
+        (true, (279.4, 215.9), [17.7, 17.7, 261.7, 198.2].map(|mm| mm / 25.4)),
+    ] {
+        for opened in [false, true] {
+            let Some(mut host) = Host::start() else { return };
+            if inches {
+                host.run("INSUNITS 1");
+                host.run("MEASUREMENT 0");
+            }
+            host.line([100.0, 50.0]);
+            let sheet = if opened {
+                open_layout1(&mut host);
+                "Layout1"
+            } else {
+                "S-01"
+            };
+            let before = (host.total(), host.layouts().len());
+            host.run("TITLEBLOCKPLACE");
+            assert_eq!(host.shown("block"), "None", "the drawing has no title block");
+            if opened {
+                host.all(&["sheet=Layout1"]);
+            } else {
+                host.all(&["sheet=New sheet", "name=S-01"]);
+            }
+            host.all(&["submit"]);
+            assert!(host.window().is_null(), "{}", host.window()["values"]);
+            assert!(host.query("Insert").is_empty());
+            for (own, right) in sides(&first_view(&mut host)).iter().zip(right) {
+                assert!((own - right).abs() < 1e-6, "{sheet} {inches}: {own} for {right}");
+            }
+            let saved = host.saved();
+            let own = saved.objects.values().find_map(|own| match own {
+                ObjectType::Layout(own) if own.name == sheet => Some(own),
+                _ => None,
+            });
+            let own = own.unwrap();
+            assert_eq!(own.plot_paper_units == 0, inches);
+            let (w, h) = (own.paper_width.max(own.paper_height), own.paper_width.min(own.paper_height));
+            assert!((w - page.0).abs() < 0.01 && (h - page.1).abs() < 0.01, "{w} x {h}");
+            assert!(saved.layers.get("TITLEBLOCK").is_none());
+            host.undo();
+            assert_eq!((host.total(), host.layouts().len()), before);
+        }
+    }
+}
+
+#[test]
+fn none_is_not_offered_where_a_title_block_is() {
+    let Some(mut host) = Host::start() else { return };
+    host.build("Company", &[]);
+    host.put("Company", "S-01", &[]);
+    host.run("TITLEBLOCKPLACE");
+    host.all(&["sheet=New sheet"]);
+    assert_eq!(options(&mut host, "block"), ["None", "Company"]);
+    host.all(&["block=None", "sheet=S-01"]);
+    assert_eq!(options(&mut host, "block"), ["Company"]);
+    assert_eq!(host.shown("block"), "Company");
+    // With nothing to do the window stays.
+    host.all(&["sheet=Layout1", "block=None", "arrange=No viewport"]);
+    assert_eq!(host.problem(), "Choose a title block or an arrangement of viewports.");
+    host.cancel();
+}
+
+#[test]
+fn four_views_have_their_own_scale_and_template() {
+    let Some(mut host) = Host::start() else { return };
+    host.line([10_000.0, 5_000.0]);
+    host.build("Company", &[]);
+    host.run("-LAYERSTATE SAVE S1");
+    host.run("VIEWTEMPLATE FROMSTATE S1 T1");
+    host.run("VIEWTEMPLATE FROMSTATE S1 \"Floor plan\"");
+    host.run("VIEWTEMPLATE SCALE \"Floor plan\" 1:100");
+    let before = host.total();
+    host.put("Company", "S-01", &[
+        "arrange=4", "template_1=T1", "scale_1=1:50", "template_2=Floor plan", "scale_3=1:200",
+    ]);
+    let own = factors(&mut host);
+    assert!(near(&own, &[0.02, 0.01, 0.005, 0.01]), "{own:?}");
+    assert_eq!(host.value("S-01", "SCALE"), "As noted");
+    let views = host.views("S-01");
+    for view in &views {
+        assert_eq!(view["properties"]["status"]["locked"], false);
+        let target = &view["properties"]["view_target"];
+        assert_eq!((target["x"].as_f64(), target["y"].as_f64()), (Some(5_000.0), Some(2_500.0)));
+    }
+    let saved = host.saved();
+    let linked = saved.entities().filter(|own| {
+        let own = own.common().xdictionary_handle.and_then(|own| saved.objects.get(&own));
+        matches!(own, Some(ObjectType::Dictionary(own)) if own.get("OCS_VIEW_TEMPLATE").is_some())
+    });
+    assert_eq!(linked.count(), 2);
+    host.undo();
+    assert_eq!(host.total(), before);
+}
+
+/// The scales of feet and inches have spaces and quotes in their names.
+#[test]
+fn views_in_feet_and_inches() {
+    for in_use in [false, true] {
+        let Some(mut host) = Host::start() else { return };
+        host.run("INSUNITS 1");
+        host.run("MEASUREMENT 0");
+        host.line([1200.0, 600.0]);
+        host.build("Company", &["paper=ANSI D (22.00 × 34.00 in)"]);
+        let two = ["arrange=2 side by side", "scale_1=1/4\" = 1'-0\"", "scale_2=1/8\" = 1'-0\""];
+        if in_use {
+            // What is on the layout keeps its page in millimetres.
+            open_layout1(&mut host);
+            host.act(json!({"op": "entities_create", "layout": "Layout1", "entities": [{"type": "Line", "start": [0, 0], "end": [100, 50]}]}));
+            place_on_layout1(&mut host, &two);
+        } else {
+            host.put("Company", "S-01", &two);
+        }
+        let own = factors(&mut host);
+        let unit = if in_use { 25.4 } else { 1.0 };
+        assert!(near(&own, &[unit / 48.0, unit / 96.0]), "{in_use}: {own:?}");
+    }
+}
+
+#[test]
+fn the_first_viewport_becomes_view_1() {
+    let Some(mut host) = Host::start() else { return };
+    host.line([10_000.0, 5_000.0]);
+    host.build("Company", &[]);
+    open_layout1(&mut host);
+    let first = first_view(&mut host)["handle"].clone();
+    place_on_layout1(&mut host, &["arrange=2 side by side"]);
+    let mut views = host.views("Layout1");
+    assert_eq!(views.len(), 2);
+    views.sort_by(|a, b| sides(a)[0].total_cmp(&sides(b)[0]));
+    assert_eq!(views[0]["handle"], first);
+    host.undo();
+    place_on_layout1(&mut host, &["arrange=No viewport"]);
+    assert!(host.views("Layout1").is_empty());
+}
+
+#[test]
+fn viewports_of_the_user_stay() {
+    let Some(mut host) = Host::start() else { return };
+    host.line([10_000.0, 5_000.0]);
+    host.build("Company", &[]);
+    open_layout1(&mut host);
+    let view = first_view(&mut host);
+    host.scale(&view, 200.0);
+    host.run("TITLEBLOCKPLACE");
+    host.all(&["block=Company", "sheet=Layout1"]);
+    assert!(options(&mut host, "arrange").is_empty());
+    // A title block or nothing: there is no viewport to make.
+    host.all(&["block=None"]);
+    assert_eq!(host.problem(), "Choose a title block or an arrangement of viewports.");
+    host.all(&["block=Company", "submit"]);
+    assert_eq!(host.value("Layout1", "SCALE"), "1:200");
+}
+
+#[test]
+fn one_automatic_view_is_locked_and_a_chosen_one_is_not() {
+    let Some(mut host) = Host::start() else { return };
+    host.line([10_000.0, 5_000.0]);
+    host.build("Company", &[]);
+    host.put("Company", "S-01", &[]);
+    host.put("Company", "S-02", &["scale_1=1:100"]);
+    for (sheet, locked) in [("S-01", true), ("S-02", false)] {
+        assert_eq!(host.views(sheet)[0]["properties"]["status"]["locked"], locked, "{sheet}");
+    }
+}
+
+/// Making the viewports takes the selection, and gives it back.
+#[test]
+fn the_selection_of_the_user_stays() {
+    let Some(mut host) = Host::start() else { return };
+    host.build("Company", &[]);
+    open_layout1(&mut host);
+    host.act(json!({"op": "entities_create", "layout": "Layout1", "entities": [{"type": "Line", "start": [0, 0], "end": [100, 50]}]}));
+    let line = host.query("Line").into_iter().find(|own| own["space"] != "Company").unwrap()["handle"].clone();
+    let done = host.act(json!({"op": "select", "handles": [line]}));
+    assert_eq!(done["ok"], true, "{done}");
+    place_on_layout1(&mut host, &["arrange=2 stacked"]);
+    assert_eq!(host.views("Layout1").len(), 2);
+    let state = host.op(json!({"protocol": 1, "op": "state"}));
+    assert_eq!(state["selection"], json!([line]));
 }

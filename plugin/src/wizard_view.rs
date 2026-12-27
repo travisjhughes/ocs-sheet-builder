@@ -355,6 +355,7 @@ impl State {
             problem: self.problem_cell(),
             near: cells,
             values: None,
+            frames: Vec::new(),
         };
         // A long strip needs less height, which leaves the room to its settings.
         let area = crate::title_block::layout::layout(&self.design).ok().filter(|_| cells).map(|own| own.area);

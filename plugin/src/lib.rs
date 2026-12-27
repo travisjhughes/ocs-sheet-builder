@@ -106,7 +106,7 @@ impl Module {
             tool("TITLEBLOCK", t!("Title block"), include_bytes!("../assets/title_block.svg")),
             tool(
                 "TITLEBLOCKPLACE",
-                t!("Place a title block"),
+                t!("Set up a sheet"),
                 include_bytes!("../assets/title_block_place.svg"),
             ),
             tool(

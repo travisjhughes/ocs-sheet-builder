@@ -29,6 +29,22 @@ pub struct Preview<'a> {
     pub near: bool,
     /// What the sheet shows, when the form is filled in.
     pub values: Option<Values>,
+    /// The viewports, all as left, bottom, right and top in millimetres.
+    pub frames: Vec<[f64; 4]>,
+}
+
+/// The picture of a sheet of `width` and `height` millimetres that has no title
+/// block, in `size` pixels.
+pub fn page(
+    (width, height): (f64, f64),
+    frames: &[[f64; 4]],
+    size: (f32, f32),
+) -> Vec<SketchItem> {
+    let paper = Rect { x: 0.0, y: 0.0, w: width.max(1e-6), h: height.max(1e-6) };
+    let mut pen = Pen { view: View::of(paper, size), items: Vec::new() };
+    pen.rect(paper, FAINT, 1);
+    pen.frames(frames);
+    pen.items
 }
 
 /// Where the sheet is in the picture.
@@ -87,6 +103,21 @@ impl Pen {
             let (x0, y0, x1, y1) = (x0 + n, y0 + n, x1 - n, y1 - n);
             let points = vec![[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
             self.items.push(SketchItem::Polyline { points, closed: true, color });
+        }
+    }
+
+    /// The viewports, each with its number in the middle. They are in the
+    /// units of the picture.
+    fn frames(&mut self, frames: &[[f64; 4]]) {
+        for (n, [left, bottom, right, top]) in frames.iter().enumerate() {
+            let rect = Rect { x: *left, y: *bottom, w: right - left, h: top - bottom };
+            self.rect(rect, MARK, 2);
+            let least = (rect.w.min(rect.h) * self.view.scale) as f32;
+            let size = (least * 0.4).clamp(9.0, 36.0);
+            let text = (n + 1).to_string();
+            let [x, y] = self.view.point((rect.x + rect.w / 2.0, rect.y + rect.h / 2.0));
+            let at = [x - width(&text) * size / 2.0, y - size * 0.65];
+            self.items.push(SketchItem::Text { at, text, size, color: MARK });
         }
     }
 
@@ -195,7 +226,9 @@ impl Preview<'_> {
             Err(_) => cells.iter().for_each(|(_, rect)| pen.rect(*rect, INK, 1)),
         }
         // The marks are always there.
-        pen.items.truncate(MOST - 8);
+        pen.items.truncate(MOST - 32);
+        let mm = |own: &[f64; 4]| own.map(|size| sheet.units.of_mm(size));
+        pen.frames(&self.frames.iter().map(mm).collect::<Vec<_>>());
         for (id, color) in [(self.problem, DANGER), (self.selected, MARK)] {
             if let Some((_, rect)) = cells.iter().find(|(own, _)| Some(*own) == id) {
                 pen.rect(*rect, color, 3);
@@ -223,26 +256,76 @@ mod tests {
             problem: None,
             near,
             values: None,
+            frames: Vec::new(),
         };
         own.items(SIZE)
+    }
+
+    fn check(items: Vec<SketchItem>, size: (f32, f32)) {
+        for item in items {
+            let points = match item {
+                SketchItem::Line { from, to, .. } => vec![from, to],
+                SketchItem::Polyline { points, .. } => points,
+                SketchItem::Text { at, .. } => vec![at],
+                SketchItem::Arc { center, .. } => vec![center],
+            };
+            for [x, y] in points {
+                let inside = (0.0..=size.0).contains(&x) && (0.0..=size.1).contains(&y);
+                assert!(inside, "{x}, {y}");
+            }
+        }
     }
 
     #[test]
     fn the_whole_picture_is_in_its_frame() {
         for near in [false, true] {
-            for item in items(near, Some(2)) {
-                let points = match item {
-                    SketchItem::Line { from, to, .. } => vec![from, to],
-                    SketchItem::Polyline { points, .. } => points,
-                    SketchItem::Text { at, .. } => vec![at],
-                    SketchItem::Arc { center, .. } => vec![center],
-                };
-                for [x, y] in points {
-                    let inside = (0.0..=SIZE.0).contains(&x) && (0.0..=SIZE.1).contains(&y);
-                    assert!(inside, "{near}: {x}, {y}");
-                }
+            check(items(near, Some(2)), SIZE);
+        }
+    }
+
+    /// The outlines and the numbers of the viewports.
+    fn frames(items: &[SketchItem]) -> (Vec<Vec<[f32; 2]>>, Vec<String>) {
+        let mut found = (Vec::new(), Vec::new());
+        for item in items {
+            match item {
+                SketchItem::Polyline { points, color: MARK, .. } => found.0.push(points.clone()),
+                SketchItem::Text { text, color: MARK, .. } => found.1.push(text.clone()),
+                _ => {}
             }
         }
+        found
+    }
+
+    /// The frames come in millimetres, also for a sheet in inches.
+    #[test]
+    fn the_viewports_are_where_they_go() {
+        let sheet = Sheet::new(
+            catalog().iter().find(|own| own.canonical.contains("ANSI")).unwrap(),
+            Orientation::Landscape,
+        );
+        let (w, h) = sheet.size_mm();
+        let design = Design::start("a".into(), sheet, Style::BottomStrip);
+        let two = vec![[0.0, 0.0, w / 2.0, h], [w / 2.0, 0.0, w, h]];
+        let own = Preview {
+            design: &design,
+            has_logo: false,
+            selected: None,
+            problem: None,
+            near: false,
+            values: None,
+            frames: two.clone(),
+        };
+        let own = own.items(SIZE);
+        let bare = page((w, h), &two, SIZE);
+        let (outlines, numbers) = frames(&own);
+        assert_eq!(numbers, ["1", "2"]);
+        assert_eq!(outlines.len(), 4, "two lines each");
+        for (a, b) in outlines.iter().flatten().zip(frames(&bare).0.iter().flatten()) {
+            assert!((a[0] - b[0]).abs() < 0.1 && (a[1] - b[1]).abs() < 0.1, "{a:?} {b:?}");
+        }
+        assert!((outlines[0][1][0] - SIZE.0 / 2.0).abs() < 0.1, "{outlines:?}");
+        check(own, SIZE);
+        check(bare, SIZE);
     }
 
     #[test]

@@ -537,45 +537,97 @@ impl Writer<'_> {
         self.show_scales(&sheets)
     }
 
-    /// Gives layout `name` a page of the size of `design`. `anew` also gives it
+    /// Gives layout `name` a page of `size` millimetres. `anew` also gives it
     /// the units of the drawing and the scale 1:1.
-    fn set_page(&mut self, name: &str, design: &Design, anew: bool) -> Result<()> {
+    fn set_page(&mut self, name: &str, size: (f64, f64), anew: bool) -> Result<()> {
         let document = self.document();
         let own = page::layout(document, name).ok_or_else(|| no_layout(name))?;
         let units = match page::is_imperial(document) {
             Some(true) => PaperUnits::Inches,
             _ => PaperUnits::Millimeters,
         };
-        let size = design.sheet.size_mm();
         let (texts, reals, ints) = page::setup(own, size, anew.then_some(units));
         self.table(Op::LayoutSetPlotSettings { name: name.into(), texts, reals, ints })?;
         Ok(())
     }
 
-    /// Puts a title block on a layout. One that is there goes, and its values
-    /// with the same names come along.
-    fn put(&mut self, request: &PlaceRequest, name: &str, design: &Design) -> Result<()> {
-        let new = layout(design).map_err(|error| error.message())?;
+    /// Sets up a layout: its page, its title block and its viewports. Tells
+    /// whether there is a view to move to its part of the model.
+    fn put(&mut self, request: &PlaceRequest, own: Option<(&str, &Design)>) -> Result<bool> {
         let tab = request.layout.as_str();
         if request.new {
             self.table(Op::LayoutCreate { name: tab.into() })?;
         }
-        let own = page::layout(self.document(), tab).ok_or_else(|| no_layout(tab))?;
-        let anew = page::page_mm(own).is_none() || {
+        let sheet = page::layout(self.document(), tab).ok_or_else(|| no_layout(tab))?;
+        let present = page::present(self.document(), sheet);
+        let anew = request.new || page::page_mm(sheet).is_none() || {
             // Its units are no choice of the user, and its viewport, which has
             // its size in them, goes in the free space.
             let (ours, _) = drawing::title_sheets(self.document());
             let ours: Vec<_> = ours.iter().map(|sheet| sheet.insert).collect();
-            request.page
-                && (request.fit || request.views.is_some())
-                && page::is_untouched(self.document(), own, &ours)
+            (own.is_none() || request.page && (request.fit || request.views.is_some()))
+                && page::is_untouched(self.document(), sheet, &ours)
         };
-        if request.new || anew {
-            self.set_page(tab, design, true)?;
-        } else if request.page {
-            self.set_page(tab, design, false)?;
+        if anew || request.page {
+            let inches = page::is_imperial(self.document()) == Some(true);
+            let size = own.map_or(page::bare_page(inches), |(_, own)| own.sheet.size_mm());
+            self.set_page(tab, size, anew)?;
         }
+        let selected = self.host.selection();
         self.table(Op::LayoutSetCurrent { name: tab.into() })?;
+        let placed = own.map(|(name, design)| self.put_block(request, name, design)).transpose()?;
+        let mut aim = false;
+        if let Some(views) = &request.views {
+            let first = match present {
+                Present::First(handle) => Some(handle),
+                // The program makes one when a layout is opened first.
+                Present::Unopened => self.only_viewport(tab)?,
+                Present::Nothing => None,
+                // They are those of the user.
+                Present::Kept => return Err(refused(tab)),
+            };
+            aim = self.put_views(tab, first, views)?;
+        } else if let (Some((_, design)), true) = (own, request.fit) {
+            let free = layout(design).ok().map(|own| own.free_mm(design));
+            let own = page::layout(self.document(), tab).ok_or_else(|| no_layout(tab))?;
+            let windows = page::windows(self.document(), own);
+            let (corner, unit) = (page::paper_corner(own), page::units_in_mm(own));
+            if let Some((free, page::Room::Fit(handle))) = free.map(|own| (own, windows.room(own))) {
+                self.fit_view(handle, Space::new(free, corner, unit))?;
+            }
+        }
+        if let Some(handle) = placed {
+            let (mut sheets, _) = drawing::title_sheets(self.document());
+            sheets.retain(|sheet| sheet.insert == handle);
+            self.show_scales(&sheets)?;
+        }
+        if anew || request.page {
+            // Shows all of the page. The sheet is there without it.
+            let _ = self.run("ZOOM E".into());
+        }
+        // What the user has selected on this layout stays selected.
+        let own = page::layout(self.document(), tab).ok_or_else(|| no_layout(tab))?;
+        let left = selected.into_iter().filter(|handle| {
+            let entity = self.document().get_entity(*handle);
+            entity.is_some_and(|entity| entity.common().owner_handle == own.block_record)
+        });
+        let left: Vec<Handle> = left.collect();
+        self.host.set_selection(&left).map_err(refused)?;
+        Ok(aim)
+    }
+
+    /// The viewport of layout `tab` when it has just one.
+    fn only_viewport(&self, tab: &str) -> Result<Option<Handle>> {
+        let own = page::layout(self.document(), tab).ok_or_else(|| no_layout(tab))?;
+        let own = page::viewports(self.document(), own);
+        Ok(own.first().copied().filter(|_| own.len() == 1))
+    }
+
+    /// Puts a title block on the layout of `request`, which is on the screen.
+    /// One that is there goes, and its values with the same names come along.
+    fn put_block(&mut self, request: &PlaceRequest, name: &str, design: &Design) -> Result<Handle> {
+        let new = layout(design).map_err(|error| error.message())?;
+        let tab = request.layout.as_str();
         let document = self.document();
         let mut values = Values::new();
         let (mut sheets, _) = drawing::title_sheets(document);
@@ -599,10 +651,7 @@ impl Writer<'_> {
         let scale = design.sheet.units.to_mm(1.0) * unit;
         entity.set_scale_unchecked(scale, scale, scale);
         let handle = self.add(EntityType::Insert(entity))?;
-        let placed = insert(self.document(), handle).map(|own| own.common.owner_handle);
-        if placed != Some(record) {
-            return Err(tf!("Leave the viewport of sheet \"{}\" first.", tab));
-        }
+        self.check_owner(handle, record, tab)?;
         self.sync(&block)?;
         let typed: Vec<(String, String)> = new
             .values
@@ -615,45 +664,38 @@ impl Writer<'_> {
             })
             .collect();
         self.set_values(handle, &typed)?;
-        let space = Space::new(new.free_mm(design), (x, y), unit);
-        if let Some(views) = &request.views {
-            self.put_views(tab, views)?;
-        } else if request.fit {
-            let own = page::layout(self.document(), tab).ok_or_else(|| no_layout(tab))?;
-            let windows = page::windows(self.document(), own);
-            if let page::Room::Fit(handle) = windows.room(new.free_mm(design)) {
-                self.fit_view(handle, space)?;
-            }
-        }
-        let (mut sheets, _) = drawing::title_sheets(self.document());
-        sheets.retain(|sheet| sheet.insert == handle);
-        self.show_scales(&sheets)?;
-        if request.new || request.page {
-            // Shows all of the page. The title block is there without it.
-            let _ = self.run("ZOOM E".into());
-        }
-        Ok(())
+        Ok(handle)
     }
 
-    /// Makes the viewports of layout `tab`, which is on the screen. One that
-    /// the program made and nobody changed is the first of them.
-    fn put_views(&mut self, tab: &str, views: &[ViewRequest]) -> Result<()> {
+    /// What is added goes in the viewport that the user is in.
+    fn check_owner(&self, handle: Handle, record: Handle, tab: &str) -> Result<()> {
+        let owner = self.document().get_entity(handle).map(|own| own.common().owner_handle);
+        if owner == Some(record) {
+            return Ok(());
+        }
+        Err(tf!("Leave the viewport of sheet \"{}\" first.", tab))
+    }
+
+    /// Makes the viewports of layout `tab`, which is on the screen. `first` is
+    /// the one that the program made, and becomes the first of them. Tells
+    /// whether there is one to move to its part of the model.
+    fn put_views(
+        &mut self,
+        tab: &str,
+        mut first: Option<Handle>,
+        views: &[ViewRequest],
+    ) -> Result<bool> {
         let own = page::layout(self.document(), tab).ok_or_else(|| no_layout(tab))?;
         let (corner, unit) = (page::paper_corner(own), page::units_in_mm(own));
-        let page_unit = page::page_unit(self.document(), own);
-        let mut first = match page::present(self.document(), own) {
-            Present::First(handle) => Some(handle),
-            Present::Nothing => None,
-            // They are those of the user.
-            Present::Kept => return Ok(()),
-        };
+        let (record, page_unit) = (own.block_record, page::page_unit(self.document(), own));
         if views.is_empty() {
-            return self.remove(first.into_iter().collect());
+            self.remove(first.into_iter().collect())?;
+            return Ok(false);
         }
         // Asked once: each command makes the program copy the drawing again.
         let model = self.extents();
         let templates = page::templates(self.document());
-        let selected = self.host.selection();
+        let mut aim = false;
         for view in views {
             let space = Space::exact(view.frame, corner, unit);
             let mut own = match first.take() {
@@ -664,7 +706,9 @@ impl Writer<'_> {
             (own.width, own.height) = space.size;
             own.view_height = own.height;
             let handle = if own.common.handle.is_null() {
-                self.add(EntityType::Viewport(own))?
+                let handle = self.add(EntityType::Viewport(own))?;
+                self.check_owner(handle, record, tab)?;
+                handle
             } else {
                 let handle = own.common.handle;
                 self.update(vec![EntityType::Viewport(own)])?;
@@ -718,12 +762,10 @@ impl Writer<'_> {
             own.view_height = own.height / factor;
             // Only one that shows all of the model has nothing to aim at.
             own.status.locked = views.len() == 1 && wanted.is_none() && model.is_some();
+            aim |= !own.status.locked && model.is_some();
             self.update(vec![EntityType::Viewport(own)])?;
         }
-        let document = self.document();
-        let left = selected.into_iter().filter(|own| document.get_entity(*own).is_some());
-        let left: Vec<Handle> = left.collect();
-        self.host.set_selection(&left).map_err(refused)
+        Ok(aim)
     }
 
     /// Puts the only viewport of the layout on the screen in `space`.
@@ -899,32 +941,45 @@ fn is_open(host: &dyn HostApi, path: &Path) -> bool {
         .is_some_and(|own| library::same_path(&own, path))
 }
 
-/// Puts a title block on a sheet and fills it in.
+/// Sets up a sheet.
 pub fn place(host: &mut dyn HostApi, request: &PlaceRequest) -> Result<Vec<String>> {
     ready(host)?;
-    let (name, design) = match &request.from {
-        Origin::Drawing(name) => {
+    let own = match &request.from {
+        None => None,
+        Some(Origin::Drawing(name)) => {
             let own = block::design_of(host.document().entities_in_block(name));
             let Some(Ok(design)) = own else {
                 return Err(tf!("\"{}\" is not a title block.", name));
             };
-            (name.clone(), design)
+            Some((name.as_str(), design))
         }
-        Origin::New(name, block) => (name.clone(), block.design.clone()),
-        Origin::Update(request) => (request.name.clone(), request.design.clone()),
+        Some(Origin::New(name, block)) => Some((name.as_str(), block.design.clone())),
+        Some(Origin::Update(request)) => Some((request.name.as_str(), request.design.clone())),
     };
-    layout(&design).map_err(|error| error.message())?;
-    let mut lines = step(host, |own| {
-        match &request.from {
-            Origin::Drawing(_) => {}
-            Origin::New(name, block) => own.write_block(name, &design, block.logo.as_ref())?,
-            Origin::Update(request) => own.change_block(request, replaced)?,
+    if let Some((_, design)) = &own {
+        layout(design).map_err(|error| error.message())?;
+    }
+    let own = own.as_ref().map(|(name, design)| (*name, design));
+    let mut lines = step(host, |writer| {
+        match (&request.from, own) {
+            (Some(Origin::New(name, block)), Some((_, design))) => {
+                writer.write_block(name, design, block.logo.as_ref())?;
+            }
+            (Some(Origin::Update(request)), _) => writer.change_block(request, replaced)?,
+            _ => {}
         }
-        own.set_properties(&request.shared)?;
-        own.put(request, &name, &design)?;
-        own.fit()
+        writer.set_properties(&request.shared)?;
+        let aim = writer.put(request, own)?;
+        let mut lines = writer.fit()?;
+        if aim {
+            lines.push(t!("Pan each view to its part of the model, then lock it.").into_owned());
+        }
+        Ok(lines)
     })?;
-    lines.insert(0, tf!("Title block \"{}\" is on sheet \"{}\".", name, request.layout));
+    lines.insert(0, match own {
+        Some((name, _)) => tf!("Title block \"{}\" is on sheet \"{}\".", name, request.layout),
+        None => tf!("Sheet \"{}\" is set up.", request.layout),
+    });
     Ok(lines)
 }
 

@@ -352,9 +352,23 @@ pub fn is_chosen(document: &Document, vp: &Viewport, page_unit: f64) -> bool {
         || scales(document).iter().any(|(_, own)| is(*own, scale) || is(*own * page_unit, scale))
 }
 
+/// All viewports of `layout` but the paper itself, also those that are off.
+pub fn viewports(document: &Document, layout: &Layout) -> Vec<Handle> {
+    let paper = paper_viewport(document, layout);
+    let own = document.entities().filter_map(|own| match own {
+        EntityType::Viewport(own) => Some(&own.common),
+        _ => None,
+    });
+    own.filter(|own| own.owner_handle == layout.block_record && own.handle != paper)
+        .map(|own| own.handle)
+        .collect()
+}
+
 /// The viewports that a layout already has.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Present {
+    /// The program gives the layout one when it is opened first.
+    Unopened,
     Nothing,
     /// Only the one that the program makes when a layout is opened first, and
     /// nobody changed it.
@@ -366,17 +380,12 @@ pub enum Present {
 pub fn present(document: &Document, layout: &Layout) -> Present {
     /// Links a viewport to its view template.
     const LINK: &str = "OCS_VIEW_TEMPLATE";
-    let paper = paper_viewport(document, layout);
-    let mut own = document.entities().filter_map(|own| match own {
-        EntityType::Viewport(own)
-            if own.common.owner_handle == layout.block_record && own.common.handle != paper =>
-        {
-            Some(own)
-        }
-        _ => None,
-    });
-    let Some(vp) = own.next() else {
-        return Present::Nothing;
+    let own = viewports(document, layout);
+    let vp = match own.first().map(|own| document.get_entity(*own)) {
+        Some(Some(EntityType::Viewport(own))) => own,
+        // The paper itself comes with the first look at the layout.
+        _ if paper_viewport(document, layout).is_null() => return Present::Unopened,
+        _ => return Present::Nothing,
     };
     let linked = vp.common.xdictionary_handle.is_some_and(|own| {
         matches!(document.objects.get(&own), Some(ObjectType::Dictionary(own)) if own.get(LINK).is_some())
@@ -390,7 +399,7 @@ pub fn present(document: &Document, layout: &Layout) -> Present {
             && near(vp.center.x, x + w / 2.0, w)
             && near(vp.center.y, y + h / 2.0, h)
     });
-    if own.next().is_none()
+    if own.len() == 1
         && as_made
         && !linked
         && vp.clip_boundary_handle.is_null()
@@ -418,6 +427,16 @@ pub fn is_untouched(document: &Document, layout: &Layout, ours: &[Handle]) -> bo
             .filter(|own| own.common().owner_handle == layout.block_record)
             .filter(|own| own.common().handle != paper && !ours.contains(&own.common().handle))
             .all(|own| matches!(own, EntityType::Viewport(_)))
+}
+
+/// The page of a new sheet without a title block: A4, or Letter in a drawing
+/// in inches.
+pub fn bare_page(inches: bool) -> (f64, f64) {
+    if inches {
+        (279.4, 215.9)
+    } else {
+        (297.0, 210.0)
+    }
 }
 
 /// The free space of a sheet without a title block, all as left, bottom, right

@@ -41,6 +41,9 @@ pub enum Job {
 
 pub struct Pending {
     tab: u64,
+    /// What was selected when the window opened: the program drops it when the
+    /// window closes.
+    selected: Vec<Handle>,
     window: Window,
     job: Job,
 }
@@ -130,6 +133,7 @@ impl Pane for manage::State {
 
 struct Dialog<P: Pane> {
     tab: u64,
+    selected: Vec<Handle>,
     /// Goes to `waiting` with a job.
     pane: Option<P>,
     /// What is on the screen.
@@ -170,7 +174,8 @@ impl<P: Pane> InteractiveCommand for Dialog<P> {
             return CommandStep::Cancel;
         };
         let Some(pane) = self.pane.take() else { return CommandStep::Cancel };
-        let pending = Pending { tab: self.tab, window: pane.window(), job };
+        let selected = std::mem::take(&mut self.selected);
+        let pending = Pending { tab: self.tab, selected, window: pane.window(), job };
         *self.waiting.lock().unwrap_or_else(PoisonError::into_inner) = Some(pending);
         CommandStep::Dispatch(DO.to_string())
     }
@@ -178,8 +183,9 @@ impl<P: Pane> InteractiveCommand for Dialog<P> {
 
 fn open(host: &mut dyn HostApi, waiting: &Waiting, pane: impl Pane) {
     let form = pane.form();
-    let (tab, waiting) = (host.tab_id(), waiting.clone());
-    host.start_interactive(Box::new(Dialog { tab, pane: Some(pane), form, job: None, waiting }));
+    let (tab, selected, waiting) = (host.tab_id(), host.selection(), waiting.clone());
+    let pane = Some(pane);
+    host.start_interactive(Box::new(Dialog { tab, selected, pane, form, job: None, waiting }));
 }
 
 fn show(host: &mut dyn HostApi, waiting: &Waiting, window: Window) {
@@ -279,9 +285,12 @@ pub fn run(host: &mut dyn HostApi, waiting: &Waiting, line: &str) -> bool {
     let name = line.trim().to_uppercase();
     if name == DO {
         let pending = waiting.lock().unwrap_or_else(PoisonError::into_inner).take();
-        let Some(Pending { tab, window, job }) = pending else { return true };
+        let Some(Pending { tab, mut selected, window, job }) = pending else { return true };
         // The program brings the drawing of the window to the front.
         if tab == host.tab_id() {
+            selected.retain(|own| host.document().get_entity(*own).is_some());
+            // The work does not depend on it.
+            let _ = host.set_selection(&selected);
             if let Some(next) = work(host, window, job) {
                 show(host, waiting, next);
             }

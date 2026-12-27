@@ -1,6 +1,6 @@
 //! What the windows need to know of the drawing and of the library.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use crate::document::entities::Insert;
@@ -75,6 +75,10 @@ pub struct Drawing {
     /// The viewports of the layouts.
     pub windows: BTreeMap<String, page::Windows>,
     pub present: BTreeMap<String, page::Present>,
+    /// The layouts with nothing on them whose page no user chose.
+    pub fresh: BTreeSet<String>,
+    /// The layouts whose paper is in inches.
+    pub inch_pages: BTreeSet<String>,
     /// The view templates.
     pub templates: Vec<page::Template>,
     /// The names of the scales to choose from.
@@ -203,6 +207,16 @@ impl Drawing {
             present: page::layouts(document)
                 .into_iter()
                 .map(|own| (own.name.clone(), page::present(document, own)))
+                .collect(),
+            fresh: page::layouts(document)
+                .into_iter()
+                .filter(|own| page::page_mm(own).is_none() || page::is_untouched(document, own, &[]))
+                .map(|own| own.name.clone())
+                .collect(),
+            inch_pages: page::layouts(document)
+                .into_iter()
+                .filter(|own| own.plot_paper_units == 0)
+                .map(|own| own.name.clone())
                 .collect(),
             templates: page::templates(document),
             scales: page::scales(document).into_iter().map(|(name, _)| name).collect(),
