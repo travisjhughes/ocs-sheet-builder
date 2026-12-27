@@ -50,6 +50,8 @@ Run `TITLEBLOCKPLACE`. A new sheet gets the paper of the title block and one vie
 
 On a sheet that is there, one viewport that reaches out of the free space is made to fit. It keeps a scale that you chose. Clear **Make the viewport fit in the free space** to leave it as it is. Several viewports, those with a shape of their own and those of Plan Sheets always stay.
 
+OCS gives a new layout a page in millimetres, also in a drawing in inches. While nothing else is on it, the title block brings its page and the units of the drawing. Any other layout keeps its units, and the title block shows the scale that is true on the paper.
+
 On a sheet that has a title block, the new one takes its place. Values with the same short name stay. When other values would go, the window lists them and asks first.
 
 ## Change it later

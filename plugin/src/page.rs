@@ -218,14 +218,15 @@ fn paper_viewport(document: &Document, layout: &Layout) -> Handle {
         .map_or(Handle::NULL, |(handle, _)| *handle)
 }
 
-/// Viewports with paper units for one unit of the model.
+/// Viewports with paper units for one unit of the model, in the unit of
+/// [`paper_in_unit`].
 pub type Views = Vec<(Handle, f64)>;
 
 /// The viewports that show the model, by the block of their layout.
 pub fn views(document: &Document) -> BTreeMap<Handle, Views> {
-    let papers: BTreeMap<Handle, Handle> = layouts(document)
+    let papers: BTreeMap<Handle, (Handle, f64)> = layouts(document)
         .into_iter()
-        .map(|own| (own.block_record, paper_viewport(document, own)))
+        .map(|own| (own.block_record, (paper_viewport(document, own), page_unit(document, own))))
         .collect();
     let mut found: BTreeMap<Handle, Views> = BTreeMap::new();
     for entity in document.entities() {
@@ -233,10 +234,13 @@ pub fn views(document: &Document) -> BTreeMap<Handle, Views> {
             continue;
         };
         let (handle, owner) = (vp.common.handle, vp.common.owner_handle);
-        if vp.status.is_off || papers.get(&owner).is_none_or(|paper| *paper == handle) {
+        let Some((_, unit)) = papers.get(&owner).filter(|(paper, _)| *paper != handle) else {
+            continue;
+        };
+        if vp.status.is_off {
             continue;
         }
-        let scale = scale_of(vp);
+        let scale = scale_of(vp) / unit;
         if scale.is_finite() && scale > 0.0 {
             found.entry(owner).or_default().push((handle, scale));
         }
@@ -319,9 +323,59 @@ impl Windows {
     }
 }
 
-/// Whether `scale` is one that someone chose, and not what a zoom gave.
-pub fn is_listed(document: &Document, scale: f64) -> bool {
-    scales(document).iter().any(|(_, own)| (own / scale - 1.0).abs() < 1e-6)
+/// The units of the layout in an inch (or a millimetre) of paper, whichever
+/// [`paper_in_unit`] gives. It is not 1 on a page in the other system, such as
+/// the one in millimetres that the program gives a drawing in inches.
+///
+/// A plot at half the size changes nothing: a scale is that of the full sheet.
+pub fn page_unit(document: &Document, layout: &Layout) -> f64 {
+    const INCH: f64 = 25.4;
+    let near = |mm: f64| (0.25..=4.0).contains(&(mm * units_in_mm(layout)));
+    match is_imperial(document) {
+        Some(true) if near(1.0) => INCH,
+        Some(false) if near(INCH) => 1.0 / INCH,
+        _ => 1.0,
+    }
+}
+
+/// Whether someone gave `vp` a scale, a turn or a view. The program zooms a
+/// viewport of its own to the model.
+pub fn is_chosen(document: &Document, vp: &Viewport, page_unit: f64) -> bool {
+    let direction = vp.view_direction;
+    let is_plan = direction.x.abs() + direction.y.abs() < 1e-9 && direction.z > 0.0;
+    // The program itself takes a scale of the list in the units of the page.
+    let scale = scale_of(vp);
+    let is = |own: f64, scale: f64| (own / scale - 1.0).abs() < 1e-6;
+    vp.status.locked
+        || !is_plan
+        || vp.twist_angle.abs() > 1e-9
+        || scales(document).iter().any(|(_, own)| is(*own, scale) || is(*own * page_unit, scale))
+}
+
+/// Whether `layout` is as the program made it: its page, and nothing on it but
+/// the first viewport and the title blocks `ours`.
+pub fn is_untouched(document: &Document, layout: &Layout, ours: &[Handle]) -> bool {
+    let a4 = page_mm(layout).is_some_and(|(w, h)| {
+        (w - 297.0).abs() < 0.01 && (h - 210.0).abs() < 0.01
+    });
+    if !a4 || layout.plot_paper_units != 1 || (units_in_mm(layout) - 1.0).abs() > 1e-9 {
+        return false;
+    }
+    let paper = paper_viewport(document, layout);
+    let mut views = 0;
+    document
+        .entities()
+        .filter(|own| own.common().owner_handle == layout.block_record)
+        .filter(|own| own.common().handle != paper && !ours.contains(&own.common().handle))
+        .all(|own| match own {
+            EntityType::Viewport(own) => {
+                views += 1;
+                views == 1
+                    && own.clip_boundary_handle.is_null()
+                    && !is_chosen(document, own, page_unit(document, layout))
+            }
+            _ => false,
+        })
 }
 
 /// The paper units that `vp` has for one unit of the model.
@@ -539,8 +593,8 @@ fn round_up(n: f64) -> f64 {
     (n / step - 1e-9).ceil() * step
 }
 
-/// The largest scale that is no larger than `most`, for paper with `unit`
-/// layout units in a millimetre. The name is there when the list has it.
+/// The largest scale that is no larger than `most`. The name is there when the
+/// list has it.
 pub fn best_scale(document: &Document, most: f64) -> (Option<String>, f64) {
     let listed = scales(document)
         .into_iter()
@@ -609,6 +663,38 @@ mod tests {
         let (name, factor) = best_scale(&document, 0.123);
         assert_eq!(name, None);
         assert!(factor <= 0.123 && factor > 0.11, "{factor}");
+    }
+
+    #[test]
+    fn a_page_in_the_other_system_is_converted_and_a_smaller_plot_is_not() {
+        let mut drawing = Document::new();
+        let mut own = Layout::new("A");
+        (own.paper_width, own.paper_height) = (297.0, 420.0);
+        own.plot_type = 5;
+        // Unit of the drawing, inches or millimetres of the page, and the plot
+        // scale as paper and layout units.
+        for (insertion, page, paper, layout, unit) in [
+            (1, 0, 1.0, 1.0, 1.0),
+            (1, 1, 1.0, 1.0, 25.4),
+            (1, 1, 1.0, 2.0, 25.4),
+            (1, 1, 25.4, 1.0, 1.0),
+            (2, 0, 1.0, 2.0, 1.0),
+            (4, 1, 1.0, 1.0, 1.0),
+            (4, 1, 1.0, 2.0, 1.0),
+            (6, 0, 1.0, 1.0, 1.0 / 25.4),
+            // A layout in metres is in neither.
+            (6, 1, 1000.0, 1.0, 1.0),
+            // The drawing does not say.
+            (0, 0, 1.0, 1.0, 1.0),
+            (0, 1, 1.0, 1.0, 1.0),
+        ] {
+            drawing.header.insertion_units = insertion;
+            drawing.header.measurement = 0;
+            own.plot_paper_units = page;
+            (own.plot_scale_numerator, own.plot_scale_denominator) = (paper, layout);
+            let found = page_unit(&drawing, &own);
+            assert!((found - unit).abs() < 1e-12, "{insertion} {page} {paper}:{layout}: {found}");
+        }
     }
 
     #[test]

@@ -556,7 +556,16 @@ impl Writer<'_> {
             self.table(Op::LayoutCreate { name: tab.into() })?;
         }
         let own = page::layout(self.document(), tab).ok_or_else(|| no_layout(tab))?;
-        if request.new || page::page_mm(own).is_none() {
+        let anew = page::page_mm(own).is_none() || {
+            // Its units are no choice of the user, and its viewport, which has
+            // its size in them, goes in the free space.
+            let (ours, _) = drawing::title_sheets(self.document());
+            let ours: Vec<_> = ours.iter().map(|sheet| sheet.insert).collect();
+            request.page
+                && request.fit
+                && page::is_untouched(self.document(), own, &ours)
+        };
+        if request.new || anew {
             self.set_page(tab, design, true)?;
         } else if request.page {
             self.set_page(tab, design, false)?;
@@ -635,14 +644,8 @@ impl Writer<'_> {
     fn fit_view(&mut self, handle: Handle, space: Space) -> Result<()> {
         let mut own = self.viewport(handle)?;
         let scale = page::scale_of(&own);
-        // The program zooms a viewport of its own to the model. One that
-        // someone gave a scale, a turn or a view keeps it.
-        let direction = own.view_direction;
-        let is_plan = direction.x.abs() + direction.y.abs() < 1e-9 && direction.z > 0.0;
-        let keep = own.status.locked
-            || !is_plan
-            || own.twist_angle.abs() > 1e-9
-            || page::is_listed(self.document(), scale);
+        let unit = self.page_unit(&own);
+        let keep = page::is_chosen(self.document(), &own, unit);
         own.center = space.center;
         (own.width, own.height) = space.size;
         own.view_height = own.height / scale;
@@ -651,6 +654,13 @@ impl Writer<'_> {
             return Ok(());
         }
         self.show_model(handle)
+    }
+
+    /// The page unit of the layout that has `vp`.
+    fn page_unit(&self, vp: &Viewport) -> f64 {
+        let layouts = page::layouts(self.document());
+        let own = layouts.iter().find(|own| own.block_record == vp.common.owner_handle);
+        own.map_or(1.0, |own| page::page_unit(self.document(), own))
     }
 
     fn viewport(&self, handle: Handle) -> Result<Box<Viewport>> {
@@ -669,20 +679,17 @@ impl Writer<'_> {
             let middle = ((min.0 + max.0) / 2.0, (min.1 + max.1) / 2.0);
             (middle, (max.0 - min.0, max.1 - min.1))
         });
+        let unit = self.page_unit(&own);
         let document = self.document();
         let (target, (scale, factor)) = match model {
             Some((target, (w, h))) => {
-                let most = (width / w.max(1e-9)).min(height / h.max(1e-9));
+                let most = (width / w.max(1e-9)).min(height / h.max(1e-9)) / unit;
                 (target, page::best_scale(document, most))
             }
             // With nothing to show yet the view stays free to move.
-            None => {
-                let layouts = page::layouts(document);
-                let own = layouts.iter().find(|page| page.block_record == own.common.owner_handle);
-                let unit = own.map_or(1.0, |own| page::units_in_mm(own));
-                ((0.0, 0.0), (Some("1:1".to_string()), page::paper_in_unit(document) * unit))
-            }
+            None => ((0.0, 0.0), (Some("1:1".to_string()), page::paper_in_unit(document))),
         };
+        let factor = factor * unit;
         // The program links the scale of the notes when a command sets the
         // scale inside the viewport. The layout has only this one.
         self.run("MSPACE".into())?;

@@ -815,6 +815,125 @@ fn a_sheet_in_inches_has_a_scale_of_its_list() {
     assert!(scale.contains('"'), "{scale}");
 }
 
+/// The paper that the viewport of `sheet` has for one unit of the model, both
+/// in inches, from the units of the page.
+fn true_scale(host: &mut Host, sheet: &str) -> f64 {
+    let view = host.views(sheet).remove(0);
+    let own = |key: &str| view["properties"][key].as_f64().unwrap();
+    let raw = own("height") / own("view_height");
+    let inches = host.saved().objects.values().any(|own| {
+        matches!(own, ObjectType::Layout(own) if own.name == sheet && own.plot_paper_units == 0)
+    });
+    if inches { raw } else { raw / 25.4 }
+}
+
+/// The program gives each layout a page in millimetres, also in a drawing in
+/// inches. The scale in the title block is the one on the paper all the same.
+#[test]
+fn a_layout_of_the_program_has_the_scale_that_its_title_block_says() {
+    for (opened, more) in [(true, &["page=1"][..]), (false, &["page=1"]), (true, &["page=0"])] {
+        let Some(mut host) = Host::start() else { return };
+        host.run("INSUNITS 1");
+        host.run("MEASUREMENT 0");
+        host.line([1200.0, 600.0]);
+        host.build("Company", &["paper=ANSI D (22.00 × 34.00 in)"]);
+        host.put("Company", "Made", &[]);
+        let quarter = "1/4\" = 1'-0\"";
+        assert_eq!(host.value("Made", "SCALE"), quarter);
+        if opened {
+            open_layout1(&mut host);
+        }
+        place_on_layout1(&mut host, more);
+        let wide = host.insert("Layout1")["bounds"]["max"][0].as_f64().unwrap();
+        assert_eq!(wide < 40.0, more == ["page=1"], "{more:?}: {wide}");
+        assert_eq!(host.value("Layout1", "SCALE"), quarter, "{more:?}");
+        let own = true_scale(&mut host, "Layout1");
+        assert!((own * 48.0 - 1.0).abs() < 1e-6, "{more:?}: {own}");
+        // It follows the viewport in the units of its own page.
+        let view = host.views("Layout1").remove(0);
+        host.scale(&view, if wide < 40.0 { 96.0 } else { 96.0 / 25.4 });
+        assert_eq!(host.value("Layout1", "SCALE"), "1/8\" = 1'-0\"", "{more:?}");
+        // Someone chose it now, so a title block that is placed again keeps it.
+        place_on_layout1(&mut host, &[]);
+        assert_eq!(host.value("Layout1", "SCALE"), "1/8\" = 1'-0\"", "{more:?}");
+    }
+}
+
+/// What is on a layout has its size in the units of the page.
+#[test]
+fn a_layout_with_something_on_it_keeps_its_units() {
+    let Some(mut host) = Host::start() else { return };
+    host.run("INSUNITS 1");
+    host.run("MEASUREMENT 0");
+    host.line([1200.0, 600.0]);
+    host.build("Company", &["paper=ANSI D (22.00 × 34.00 in)"]);
+    open_layout1(&mut host);
+    host.act(json!({"op": "entities_create", "layout": "Layout1", "entities": [{"type": "Line", "start": [0, 0], "end": [100, 50]}]}));
+    place_on_layout1(&mut host, &["page=1"]);
+    let wide = host.insert("Layout1")["bounds"]["max"][0].as_f64().unwrap();
+    assert!(wide > 800.0, "{wide}");
+    assert_eq!(host.value("Layout1", "SCALE"), "1/4\" = 1'-0\"");
+    let own = true_scale(&mut host, "Layout1");
+    assert!((own * 48.0 - 1.0).abs() < 1e-6, "{own}");
+}
+
+/// The only viewport of a drawing that has no title block yet.
+fn first_view(host: &mut Host) -> Value {
+    let mut all = host.query("Viewport");
+    all.retain(|own| own["properties"]["id"] != 1);
+    assert_eq!(all.len(), 1, "{all:?}");
+    all.remove(0)
+}
+
+/// The list of the program gives 1:96 as 1/96 of the unit of the page, whatever
+/// that is. On paper it is that only in inches. Both are a choice.
+#[test]
+fn a_chosen_scale_stays_on_a_page_in_the_other_system() {
+    for (ratio, shown) in [(96.0 / 25.4, "1/8\" = 1'-0\""), (96.0, "1:2438.4")] {
+        let Some(mut host) = Host::start() else { return };
+        host.run("INSUNITS 1");
+        host.run("MEASUREMENT 0");
+        host.line([1200.0, 600.0]);
+        host.build("Company", &["paper=ANSI A (8.50 × 11.00 in)"]);
+        open_layout1(&mut host);
+        let view = first_view(&mut host);
+        host.scale(&view, ratio);
+        place_on_layout1(&mut host, &["page=1"]);
+        let new = host.views("Layout1").remove(0);
+        assert_ne!(sides(&new), sides(&view), "it is to fit");
+        let own = |key: &str| new["properties"][key].as_f64().unwrap();
+        assert!((own("view_height") / own("height") / ratio - 1.0).abs() < 1e-9, "{new}");
+        assert_eq!(host.value("Layout1", "SCALE"), shown);
+    }
+}
+
+/// A viewport that is to stay as it is has its size in the units of the page.
+#[test]
+fn a_viewport_that_does_not_move_keeps_the_units_of_its_page() {
+    let Some(mut host) = Host::start() else { return };
+    host.run("INSUNITS 1");
+    host.run("MEASUREMENT 0");
+    host.line([1200.0, 600.0]);
+    host.build("Company", &["paper=ANSI D (22.00 × 34.00 in)"]);
+    open_layout1(&mut host);
+    let before = sides(&first_view(&mut host));
+    place_on_layout1(&mut host, &["page=1", "fit=0"]);
+    assert_eq!(sides(&host.views("Layout1")[0]), before);
+    let wide = host.insert("Layout1")["bounds"]["max"][0].as_f64().unwrap();
+    assert!(wide > 800.0, "{wide}");
+}
+
+#[test]
+fn a_sheet_in_inches_of_an_empty_drawing_is_at_full_size() {
+    let Some(mut host) = Host::start() else { return };
+    host.run("INSUNITS 1");
+    host.run("MEASUREMENT 0");
+    host.build("Company", &[]);
+    host.put("Company", "S-01", &[]);
+    let own = true_scale(&mut host, "S-01");
+    assert!((own - 1.0).abs() < 1e-6, "{own}");
+}
+
 #[test]
 fn a_name_in_other_capitals_is_the_same_block() {
     let Some(mut host) = Host::start() else { return };
