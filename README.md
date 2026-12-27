@@ -1,6 +1,6 @@
 # Sheet Builder
 
-A plugin for [Open CAD Studio](https://github.com/HakanSeven12/OpenCADStudio). It sets up sheets: it builds title blocks with a border, puts them on sheets with a viewport that fits, fills them in, and keeps all sheets of a drawing right.
+A plugin for [Open CAD Studio](https://github.com/HakanSeven12/OpenCADStudio). It sets up sheets: it builds title blocks with a border, puts them on sheets with one or more viewports that fit, fills them in, and keeps all sheets of a drawing right.
 
 ![The cells of a title block](docs/images/cells.png)
 
@@ -19,7 +19,7 @@ The plugin has a ribbon tab of its own, **Sheet Builder**. It needs a version of
 | Command | What it does |
 |---|---|
 | `TITLEBLOCK` | Builds a title block step by step, or changes one. |
-| `TITLEBLOCKPLACE` | Puts a title block on a new or existing sheet and fills it in. |
+| `TITLEBLOCKPLACE` | Sets up a new or existing sheet: its title block, its viewports and its values. Opens by itself for a new layout. |
 | `TITLEBLOCKMANAGE` | Edits the values of all sheets, adds revisions, checks the scales. |
 
 ## Build a title block
@@ -44,11 +44,30 @@ A cell can have a value, a fixed text, the logo, a table of revisions, or nothin
 
 The logo is kept in the drawing. An SVG file becomes lines and filled areas, which plot sharp at any size. One with effects that lines cannot show, such as gradients, becomes a picture. Links in an SVG to other files are not followed: a linked picture is left out, and the wizard tells you. What a PNG or JPEG file holds besides the picture, such as where a photo was taken, does not go into the drawing.
 
-## Place it on a sheet
+## Set up a sheet
 
-Run `TITLEBLOCKPLACE`. A new sheet gets the paper of the title block and one viewport that shows the whole model, at the largest scale of the list that fits.
+Make a new layout, and the window **Set up a sheet** opens for it. **Skip** leaves the layout as it is. `TITLEBLOCKPLACE` opens the same window at any time, for a new sheet or for one that is there.
 
-On a sheet that is there, one viewport that reaches out of the free space is made to fit. It keeps a scale that you chose. Clear **Make the viewport fit in the free space** to leave it as it is. Several viewports, those with a shape of their own and those of Plan Sheets always stay.
+1. **Title block**: one of the drawing, one of the library, or **None** for a sheet with viewports only. The sheet gets the paper of the title block.
+2. **Viewports**: none, one, two side by side, two stacked, four, or one large and two small. The picture shows them with their numbers.
+3. **View template** and **Scale**: one for each viewport. **Automatic** is the largest scale of the list that shows the whole model. A template with a scale of its own sets the scale. The list of templates is there when the drawing has some.
+4. **Same on every sheet** and **On this sheet**: the values of the title block.
+
+Each viewport starts on the middle of the model. Pan it to its part, then lock it. When you zoom in it, its scale changes, and the title block follows. A single viewport with the scale **Automatic** shows everything and is locked already.
+
+The viewports can be chosen on a sheet that has none, or only the first one that the program made. Those that you made or changed stay.
+
+### When the window opens by itself
+
+It opens for a new layout that is on the screen and holds only the first viewport of the program. It stays closed for a copy of a sheet, a layout from a template file, and the sheets of Plan Sheets and Section Sheets. It also stays closed when `LAYOUTCREATEVIEWPORT` is 0.
+
+To turn it off, clear **Open this window for each new layout** in the window. This is kept for all drawings.
+
+A script or another program that makes a layout with `-LAYOUT New` finds the window open too. Turn the switch off before you run one.
+
+### On a sheet that is there
+
+One viewport that reaches out of the free space is made to fit. It keeps a scale that you chose. Clear **Make the viewport fit in the free space** to leave it as it is. Several viewports, those with a shape of their own and those of Plan Sheets always stay.
 
 OCS gives a new layout a page in millimetres, also in a drawing in inches. While nothing else is on it, the title block brings its page and the units of the drawing. Any other layout keeps its units, and the title block shows the scale that is true on the paper.
 

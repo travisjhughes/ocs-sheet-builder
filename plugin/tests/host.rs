@@ -117,6 +117,17 @@ impl Host {
         self.act(json!({"op": "run", "cmd": line}))
     }
 
+    /// Runs a command that asks, with an answer for each prompt.
+    fn steps(&mut self, line: &str, answers: impl IntoIterator<Item = Value>) {
+        let start = self.act(json!({"op": "start", "cmd": line}));
+        assert_eq!(start["ok"], true, "{line}: {}", start["error"]);
+        for mut answer in answers {
+            answer["op"] = json!("input");
+            let done = self.act(answer.clone());
+            assert_eq!(done["ok"], true, "{line}, {answer}: {}", done["error"]);
+        }
+    }
+
     /// The window of the plugin; null when none is open.
     fn window(&mut self) -> Value {
         self.op(json!({"protocol": 1, "op": "state"}))["plugin_dialog"].clone()
@@ -1709,6 +1720,85 @@ fn it_stays_closed() {
     host.cancel();
     host.run("-LAYOUT New Last");
     quiet(&mut host, "the switch is off");
+}
+
+/// Plan Sheets makes its own viewports, also when the set is one sheet.
+#[test]
+fn plan_sheets_stay_closed() {
+    let Some(mut host) = Host::start_with(true) else { return };
+    host.line([50_000.0, 15_000.0]);
+    host.settle();
+    for (set, corner, sheets) in [("Two", 50_000, 2), ("One", 20_000, 1)] {
+        let before = host.layouts().len();
+        host.run("-LAYOUT S Model");
+        let texts = ["420,297", "1:75", "10", "20", set].map(|text| json!({"kind": "text", "text": text}));
+        let points = [[0, 0, 0], [corner, 15_000, 0]].map(|at| json!({"kind": "point", "point": at, "space": "wcs"}));
+        host.steps("-PLANSHEETS", points.into_iter().chain(texts));
+        host.settle();
+        assert_eq!(host.layouts().len(), before + sheets, "{:?}", host.layouts());
+        let window = host.window();
+        assert!(window.is_null(), "{set}: {}", window["values"]);
+    }
+}
+
+/// Section Sheets draws on its layouts and wants no viewport.
+#[test]
+fn section_sheets_stay_closed() {
+    let Some(mut host) = Host::start_with(true) else { return };
+    host.run("INSUNITS 6");
+    let corners = [[-20, -30, 1], [120, -30, 1], [120, 30, 2], [-20, 30, 2]];
+    let points: Vec<_> = corners.iter().map(|at| json!({"type": "Point", "location": at})).collect();
+    let made = host.act(json!({"op": "entities_create", "layout": "Model", "entities": points}));
+    let enter = json!({"kind": "enter"});
+    let ground = json!({"kind": "selection", "handles": made["result"]["handles"]});
+    host.steps("-CREATESURFACE", [ground, enter.clone(), enter.clone(), enter.clone()]);
+    host.line([100.0, 0.0]);
+    let line = host.query("Line").remove(0);
+    let road = json!({"kind": "entity", "handle": line["handle"], "point": [0, 0, 0]});
+    host.steps("CREATEALIGNMENT", [road, enter.clone(), enter]);
+    host.settle();
+    let before = host.layouts().len();
+    let set = r#"SECTIONSHEETS ALIGNMENT "Alignment 1" SURFACE "Surface 1" COLOUR 3 CORNERS YES INTERVAL 20 LEFT 15 RIGHT 15 SCALE 200 EXAGGERATION 2 COLUMNS 2 CENTRE 100 TABLE 5 DECIMALS 3 TEXT 2 DATUM 1 PAPER 420,297 MARGIN 10 TITLEHEIGHT 20 TITLE "Road" NAME "XS""#;
+    let made = host.run(set);
+    assert_eq!(made["ok"], true, "{}", made["error"]);
+    host.settle();
+    assert!(host.layouts().len() > before, "{:?}", host.layouts());
+    let window = host.window();
+    assert!(window.is_null(), "{}", window["values"]);
+}
+
+/// OCS can ask for the page of a layout after the window made the sheet.
+#[test]
+fn a_page_setup_after_the_sheet() {
+    let Some(mut host) = Host::start() else { return };
+    host.line([10_000.0, 5_000.0]);
+    host.build("Company", &["paper=ISO A3 (297 × 420 mm)"]);
+    host.put("Company", "S-01", &[]);
+    host.settle();
+    let scale = host.value("S-01", "SCALE");
+    let before = host.page("S-01");
+    let set = host.act(json!({"op": "page_setup_set", "layout": "S-01",
+        "paper": "ISO_A4_(210.00_x_297.00_MM)", "orientation": "landscape", "scale": "1:1"}));
+    assert_eq!(set["ok"], true, "{set}");
+    host.settle();
+    assert_ne!(host.page("S-01")["paper_width_mm"], before["paper_width_mm"]);
+    let shown = host.value("S-01", "SCALE");
+    let ratio: f64 = shown.strip_prefix("1:").unwrap_or_else(|| panic!("{shown}")).parse().unwrap();
+    let view = host.views("S-01").remove(0);
+    let own = |key: &str| view["properties"][key].as_f64().unwrap();
+    let paper = own("height") * ratio / own("view_height");
+    assert!((paper - 1.0).abs() < 1e-6, "{shown}: {view}");
+    let saved = host.saved();
+    let mut pages = saved.objects.values().filter_map(|own| match own {
+        ObjectType::Layout(own) if own.name == "S-01" => Some(own.plot_paper_units),
+        _ => None,
+    });
+    assert_eq!(pages.next(), Some(1), "still in millimetres");
+    host.undo();
+    assert_eq!(host.page("S-01"), before);
+    assert_eq!(host.value("S-01", "SCALE"), scale);
+    host.undo();
+    assert_eq!(host.layouts().len(), 2, "the sheet goes in one step");
 }
 
 /// `cargo test --test host -- --ignored an_edit --nocapture`, by hand: it

@@ -5,7 +5,7 @@
 | Command | Description |
 |---------|-------------|
 | `TITLEBLOCK` | Builds or changes a title block, in a wizard |
-| `TITLEBLOCKPLACE` | Puts a title block on a sheet and fills it in |
+| `TITLEBLOCKPLACE` | Sets up a sheet: title block, viewports with their view template and scale, values. Opens by itself for a new layout |
 | `TITLEBLOCKMANAGE` | Values, revisions and scales of all sheets |
 | `TITLEBLOCK_DO` | Internal: writes what a window asked for. It does nothing when typed |
 
@@ -28,6 +28,6 @@ The JSON has a `version`. The plugin refuses a newer one than it knows and chang
 
 ## Files
 
-- The folder of the library is in `ocs-sheet-builder/settings.json` in the settings folder of the user.
+- `ocs-sheet-builder/settings.json` in the settings folder of the user holds `library`, the folder of the library, and `open_for_new`, whether the window opens by itself for a new layout (`true` when it is missing).
 - A library file is written under a temporary name and then renamed, so a write that fails leaves the old file.
 - The plugin uses no network.
