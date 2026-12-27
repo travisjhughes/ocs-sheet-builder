@@ -923,6 +923,30 @@ fn a_viewport_that_does_not_move_keeps_the_units_of_its_page() {
     assert!(wide > 800.0, "{wide}");
 }
 
+/// A viewport that someone moved is no longer the one the program made, so its
+/// layout is in use and keeps its units.
+#[test]
+fn the_first_viewport_of_the_program_is_known() {
+    for (moved, units) in [(0.0, 0), (5.0, 1)] {
+        let Some(mut host) = Host::start() else { return };
+        host.run("INSUNITS 1");
+        host.run("MEASUREMENT 0");
+        host.line([1200.0, 600.0]);
+        host.build("Company", &["paper=ANSI D (22.00 × 34.00 in)"]);
+        open_layout1(&mut host);
+        let view = first_view(&mut host);
+        let x = view["properties"]["center"]["x"].as_f64().unwrap();
+        host.set(&view["handle"], &[("/center/x", json!(x + moved))]);
+        place_on_layout1(&mut host, &["page=1"]);
+        let saved = host.saved();
+        let own = saved.objects.values().find_map(|own| match own {
+            ObjectType::Layout(own) if own.name == "Layout1" => Some(own.plot_paper_units),
+            _ => None,
+        });
+        assert_eq!(own, Some(units), "moved by {moved}");
+    }
+}
+
 #[test]
 fn a_sheet_in_inches_of_an_empty_drawing_is_at_full_size() {
     let Some(mut host) = Host::start() else { return };

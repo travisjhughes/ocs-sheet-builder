@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use crate::document::entities::Viewport;
-use crate::document::objects::{Layout, ObjectType, Scale};
+use crate::document::objects::{Layout, ObjectType, Scale, XRecordValue};
 use crate::document::types::Handle;
 use crate::document::{Document, EntityType};
 use crate::paper::{self, PaperSize, PaperUnits};
@@ -352,6 +352,56 @@ pub fn is_chosen(document: &Document, vp: &Viewport, page_unit: f64) -> bool {
         || scales(document).iter().any(|(_, own)| is(*own, scale) || is(*own * page_unit, scale))
 }
 
+/// The viewports that a layout already has.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Present {
+    Nothing,
+    /// Only the one that the program makes when a layout is opened first, and
+    /// nobody changed it.
+    First(Handle),
+    /// Someone made or changed them.
+    Kept,
+}
+
+pub fn present(document: &Document, layout: &Layout) -> Present {
+    /// Links a viewport to its view template.
+    const LINK: &str = "OCS_VIEW_TEMPLATE";
+    let paper = paper_viewport(document, layout);
+    let mut own = document.entities().filter_map(|own| match own {
+        EntityType::Viewport(own)
+            if own.common.owner_handle == layout.block_record && own.common.handle != paper =>
+        {
+            Some(own)
+        }
+        _ => None,
+    });
+    let Some(vp) = own.next() else {
+        return Present::Nothing;
+    };
+    let linked = vp.common.xdictionary_handle.is_some_and(|own| {
+        matches!(document.objects.get(&own), Some(ObjectType::Dictionary(own)) if own.get(LINK).is_some())
+    });
+    let unit = units_in_mm(layout);
+    let as_made = page_mm(layout).is_some_and(|(w, h)| {
+        let ((w, h), (x, y)) = ((w * unit, h * unit), paper_corner(layout));
+        let near = |own: f64, right: f64, whole: f64| (own - right).abs() <= whole * 1e-3;
+        near(vp.width, w * 0.8, w)
+            && near(vp.height, h * 0.8, h)
+            && near(vp.center.x, x + w / 2.0, w)
+            && near(vp.center.y, y + h / 2.0, h)
+    });
+    if own.next().is_none()
+        && as_made
+        && !linked
+        && vp.clip_boundary_handle.is_null()
+        && !is_chosen(document, vp, page_unit(document, layout))
+    {
+        Present::First(vp.common.handle)
+    } else {
+        Present::Kept
+    }
+}
+
 /// Whether `layout` is as the program made it: its page, and nothing on it but
 /// the first viewport and the title blocks `ours`.
 pub fn is_untouched(document: &Document, layout: &Layout, ours: &[Handle]) -> bool {
@@ -362,20 +412,49 @@ pub fn is_untouched(document: &Document, layout: &Layout, ours: &[Handle]) -> bo
         return false;
     }
     let paper = paper_viewport(document, layout);
-    let mut views = 0;
-    document
-        .entities()
-        .filter(|own| own.common().owner_handle == layout.block_record)
-        .filter(|own| own.common().handle != paper && !ours.contains(&own.common().handle))
-        .all(|own| match own {
-            EntityType::Viewport(own) => {
-                views += 1;
-                views == 1
-                    && own.clip_boundary_handle.is_null()
-                    && !is_chosen(document, own, page_unit(document, layout))
+    present(document, layout) != Present::Kept
+        && document
+            .entities()
+            .filter(|own| own.common().owner_handle == layout.block_record)
+            .filter(|own| own.common().handle != paper && !ours.contains(&own.common().handle))
+            .all(|own| matches!(own, EntityType::Viewport(_)))
+}
+
+/// The free space of a sheet without a title block, all as left, bottom, right
+/// and top in millimetres from the corner of the paper.
+pub fn bare_free((width, height): (f64, f64), inches: bool) -> [f64; 4] {
+    let margin = if inches { 12.7 } else { 10.0 };
+    [margin, margin, width - margin, height - margin]
+}
+
+/// A view template of the program, as far as a new viewport needs it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Template {
+    pub name: String,
+    /// The name of the scale that it gives its viewports.
+    pub scale: Option<String>,
+}
+
+pub fn templates(document: &Document) -> Vec<Template> {
+    let own = document.named_objects_dictionary().and_then(|own| own.get("OCS_VIEW_TEMPLATES"));
+    let Some(ObjectType::XRecord(own)) = own.and_then(|own| document.objects.get(&own)) else {
+        return Vec::new();
+    };
+    // Another record than one of the program.
+    if own.entries.first().is_none_or(|own| own.code != 300) {
+        return Vec::new();
+    }
+    let mut found: Vec<Template> = Vec::new();
+    for entry in &own.entries {
+        match (entry.code, &entry.value, found.last_mut()) {
+            (300, XRecordValue::String(name), _) => {
+                found.push(Template { name: name.clone(), scale: None });
             }
-            _ => false,
-        })
+            (301, XRecordValue::String(scale), Some(own)) => own.scale = Some(scale.clone()),
+            _ => {}
+        }
+    }
+    found
 }
 
 /// The paper units that `vp` has for one unit of the model.
@@ -612,6 +691,7 @@ pub fn best_scale(document: &Document, most: f64) -> (Option<String>, f64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::document::objects::{XRecord, XRecordEntry};
 
     fn metres() -> Document {
         let mut document = Document::new();
@@ -715,5 +795,46 @@ mod tests {
         own.plot_type = 4;
         (own.plot_window_max_x, own.plot_window_max_y) = (34.0, 22.0);
         assert_eq!(paper_corner(&own), (0.0, 0.0));
+    }
+
+    /// A drawing with these entries as its record of view templates.
+    fn with_templates(entries: Vec<XRecordEntry>) -> Document {
+        let mut document = Document::new();
+        let handle = Handle::new(0x7000);
+        let mut own = XRecord::new();
+        (own.handle, own.entries) = (handle, entries);
+        document.objects.insert(handle, ObjectType::XRecord(own));
+        document.named_objects_dictionary_mut().unwrap().insert("OCS_VIEW_TEMPLATES", handle);
+        document
+    }
+
+    #[test]
+    fn templates_are_read_as_the_program_writes_them() {
+        let text = |code, own: &str| XRecordEntry::string(code, own);
+        let id = |own| XRecordEntry::new(160, XRecordValue::Int64(own));
+        let document = with_templates(vec![
+            text(300, "T1"),
+            id(1),
+            text(300, "T2"),
+            id(2),
+            text(301, "1:100"),
+            text(302, "x"),
+        ]);
+        let own = |name: &str, scale: Option<&str>| Template {
+            name: name.to_string(),
+            scale: scale.map(str::to_string),
+        };
+        assert_eq!(templates(&document), [own("T1", None), own("T2", Some("1:100"))]);
+        assert_eq!(templates(&with_templates(vec![id(1), text(300, "T1")])), []);
+        assert_eq!(templates(&Document::new()), []);
+    }
+
+    #[test]
+    fn without_a_title_block_the_margin_goes_by_the_paper() {
+        assert_eq!(bare_free((297.0, 210.0), false), [10.0, 10.0, 287.0, 200.0]);
+        let own = bare_free((279.4, 215.9), true);
+        for (own, right) in own.iter().zip([12.7, 12.7, 266.7, 203.2]) {
+            assert!((own - right).abs() < 1e-9, "{own} for {right}");
+        }
     }
 }

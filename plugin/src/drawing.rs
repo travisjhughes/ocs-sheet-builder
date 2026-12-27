@@ -74,6 +74,11 @@ pub struct Drawing {
     pub layouts: Vec<(String, Option<(f64, f64)>)>,
     /// The viewports of the layouts.
     pub windows: BTreeMap<String, page::Windows>,
+    pub present: BTreeMap<String, page::Present>,
+    /// The view templates.
+    pub templates: Vec<page::Template>,
+    /// The names of the scales to choose from.
+    pub scales: Vec<String>,
     pub properties: Vec<(String, String)>,
     pub text_styles: Vec<String>,
     pub inches: bool,
@@ -195,6 +200,12 @@ impl Drawing {
                 .into_iter()
                 .map(|own| (own.name.clone(), page::windows(document, own)))
                 .collect(),
+            present: page::layouts(document)
+                .into_iter()
+                .map(|own| (own.name.clone(), page::present(document, own)))
+                .collect(),
+            templates: page::templates(document),
+            scales: page::scales(document).into_iter().map(|(name, _)| name).collect(),
             properties: document.summary_info.custom_properties.clone(),
             text_styles: document
                 .text_styles
