@@ -8,7 +8,7 @@ use ocs_plugin_api::dialog::DialogControl;
 
 use crate::document::Handle;
 use crate::drawing::{Drawing, TitleSheet};
-use crate::form::{columns, danger, group, line, note, row, Form};
+use crate::form::{columns, danger, group, line, note, row, sketch, Form};
 use crate::title_block::block::{same, same_block};
 use crate::title_block::change::revisions_full;
 use crate::title_block::layout::Layout;
@@ -234,14 +234,21 @@ impl State {
 impl State {
     fn shared_page(&self, form: &mut Form<Msg>) {
         form.push(note(t!("A change shows on every sheet.")));
+        // The window keeps the height of its first page, which is this one, and
+        // the other pages have more.
+        let shared = self.shared();
+        let room = 260.0 - 32.0 * shared.len() as f32;
         let mut rows = Vec::new();
-        for (n, (property, prompt, value)) in self.shared().into_iter().enumerate() {
+        for (n, (property, prompt, value)) in shared.into_iter().enumerate() {
             rows.push(form.text(&format!("shared_{n}"), &prompt, &value, move |value| {
                 Msg::Shared(property.clone(), value)
             }));
         }
         if !rows.is_empty() {
             form.push(group("shared", None, rows));
+        }
+        if room > 0.0 {
+            form.push(sketch("room", (1.0, room), Vec::new()));
         }
     }
 

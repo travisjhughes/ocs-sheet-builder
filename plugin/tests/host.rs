@@ -1060,3 +1060,50 @@ fn a_title_block_that_comes_without_the_plugin_is_followed() {
     host.settle();
     assert_eq!(host.value("S-01", "SCALE"), "1:73");
 }
+
+#[test]
+fn a_user_in_a_viewport_places_and_changes_title_blocks() {
+    let Some(mut host) = Host::start() else { return };
+    host.line([10_000.0, 5_000.0]);
+    host.build("Company", &[]);
+    host.put("Company", "S-01", &["value_DRAWN=TH"]);
+    host.run("MSPACE");
+    host.put("Company", "S-02", &[]);
+    assert_eq!(host.value("S-02", "SHEET"), "S-02");
+    host.run("MSPACE");
+    host.change("Company");
+    host.cell("DRAWN BY");
+    host.all(&["label=Author"]);
+    host.finish();
+    assert_eq!(host.value("S-01", "DRAWN"), "TH");
+    host.act(json!({"op": "layout_set_current", "layout": "S-01"}));
+    host.run("MSPACE");
+    // On the sheet itself it works, or it says why and changes nothing.
+    host.run("TITLEBLOCKPLACE");
+    host.all(&["block=Company", "sheet=S-01", "value_DRAWN=KM", "submit"]);
+    let done = host.window().is_null();
+    assert!(done || host.problem().contains("Leave the viewport"), "{}", host.problem());
+    if !done {
+        host.cancel();
+    }
+    assert_eq!(host.value("S-01", "DRAWN"), if done { "KM" } else { "TH" });
+    assert_eq!(host.query("Insert").len(), 2);
+}
+
+#[test]
+fn a_dxf_file_keeps_the_title_blocks() {
+    let Some(mut host) = Host::start() else { return };
+    host.line([10_000.0, 5_000.0]);
+    host.build("Büro", &[]);
+    host.put("Büro", "S-01", &["shared_0=Tower", "value_DRAWN=TH"]);
+    host.reopen("a.dxf");
+    assert_eq!(host.value("S-01", "PROJECT"), "Tower");
+    host.change("Büro");
+    host.cell("DRAWN BY");
+    host.all(&["more=1", "tag=AUTHOR"]);
+    host.finish();
+    assert_eq!(host.value("S-01", "AUTHOR"), "TH");
+    let view = host.views("S-01").remove(0);
+    host.scale(&view, 73.0);
+    assert_eq!(host.value("S-01", "SCALE"), "1:73");
+}

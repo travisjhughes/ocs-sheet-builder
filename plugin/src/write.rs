@@ -585,7 +585,12 @@ impl Writer<'_> {
         }
         let (mut sheets, _) = drawing::title_sheets(self.document());
         sheets.retain(|sheet| sheet.insert == handle);
-        self.show_scales(&sheets)
+        self.show_scales(&sheets)?;
+        if request.new || request.page {
+            // Shows all of the page. The title block is there without it.
+            let _ = self.run("ZOOM E".into());
+        }
+        Ok(())
     }
 
     /// The first viewport of a new layout, which is on the screen: all of the

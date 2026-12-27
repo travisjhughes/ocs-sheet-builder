@@ -5,6 +5,7 @@ version = "0.1.0"
 description = "Builds title blocks with borders, puts them on sheets and manages them"
 author = "Travis Hughes"
 license = "GPL-3.0-only"
+repository = "travisjhughes/ocs-title-block-builder"
 
 [opencad]
 api_version = 107

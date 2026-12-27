@@ -1,0 +1,29 @@
+diff --git a/src/app/control/actions.rs b/src/app/control/actions.rs
+index 3820741d54..5c60443e19 100644
+--- a/src/app/control/actions.rs
++++ b/src/app/control/actions.rs
+@@ -3340,7 +3340,8 @@ impl OpenCADStudio {
+             // The open plugin dialog, one change per call: `<control id>=<value>`
+             // (the text of a text, number, password, date, file or folder
+             // field; `1`/`0` for a checkbox; an option's text or index for a
+-            // choice, radio group or list box; a number for a slider; `r,g,b`
++            // choice, radio group or list box; a number for a slider;
++            // `row,column,text` for a table cell; `r,g,b`
+             // for a colour), `button=<id>`, `submit` or `cancel`. A list row
+             // takes `click=<id>`, `button=<id>` and `1`/`0` for its mark. The
+             // `state` read lists its rows and values under `plugin_dialog`.
+@@ -3423,6 +3424,14 @@ impl OpenCADStudio {
+                                 labels: options, ..
+                             } => D::ChoiceSelect(id, index(options.as_slice())?),
+                             C::ListBox { options, .. } => D::ListSelect(id, index(options.as_slice())?),
++                            C::Table { .. } | C::TypedTable { .. } => {
++                                let mut parts = value.splitn(3, ',');
++                                let mut next = || parts.next().ok_or_else(invalid);
++                                let (row, column, text) = (next()?, next()?, next()?);
++                                let row = row.parse().map_err(|_| invalid())?;
++                                let column = column.parse().map_err(|_| invalid())?;
++                                D::TableCellChange(id, row, column, text.to_owned())
++                            }
+                             C::Slider { .. } => {
+                                 D::SliderChange(id, value.parse().map_err(|_| invalid())?)
+                             }

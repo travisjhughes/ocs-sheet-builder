@@ -356,7 +356,13 @@ impl State {
             near: cells,
             values: None,
         };
-        form.push(sketch("picture", PICTURE, preview.items(PICTURE)));
+        // A long strip needs less height, which leaves the room to its settings.
+        let area = crate::title_block::layout::layout(&self.design).ok().filter(|_| cells).map(|own| own.area);
+        let height = area.map_or(PICTURE.1, |own| {
+            (PICTURE.0 * (own.h / own.w) as f32 + 24.0).clamp(110.0, PICTURE.1)
+        });
+        let size = (PICTURE.0, height);
+        form.push(sketch("picture", size, preview.items(size)));
         let page = match self.step {
             0 => self.sheet_page(&mut form),
             1 => self.style_page(&mut form),
@@ -371,9 +377,10 @@ impl State {
             None => self.step_problem(self.step),
         };
         form.push(line("problem", problem.unwrap_or_default()));
-        let back = self.step.checked_sub(1).map(Msg::Step);
-        let back = form.button("back", &t!("Back"), back);
-        form.push(back);
+        if let Some(back) = self.step.checked_sub(1) {
+            let back = form.button("back", &t!("Back"), Some(Msg::Step(back)));
+            form.push(back);
+        }
         form
     }
 }

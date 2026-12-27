@@ -1,0 +1,55 @@
+name: release
+
+# Builds the plugin for each system and attaches the libraries and plugin.toml
+# to a GitHub Release on a v* tag. The Plugin Manager of Open CAD Studio picks
+# the one for the system of the user.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            ext: so
+            asset: opencad.title_block_builder-linux-x86_64.so
+          - os: windows-latest
+            ext: dll
+            asset: opencad.title_block_builder-windows-x86_64.dll
+          - os: macos-latest
+            ext: dylib
+            asset: opencad.title_block_builder-macos-aarch64.dylib
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          toolchain: stable
+      - run: cargo test --locked --lib
+      - run: cargo build --locked --release
+      - name: Stage release asset
+        shell: bash
+        env:
+          EXT: ${{ matrix.ext }}
+          ASSET: ${{ matrix.asset }}
+        run: |
+          mkdir -p dist
+          cp target/release/*ocs_title_block_builder."$EXT" "dist/$ASSET"
+          # The program starts a plugin only when both know the same shapes of
+          # the drawing objects. This names the ones of this build.
+          schema=$(sed -n 's/.*"wire_schema":"\([^"]*\)".*/\1/p' target/release/build/ocs_plugin_api-*/out/version_info.json | head -1)
+          test -n "$schema"
+          awk -v schema="$schema" '{ print } /^api_version/ { print "wire_schema = \"" schema "\"" }' plugin/plugin.toml > dist/plugin.toml
+      - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
+        with:
+          files: |
+            dist/${{ matrix.asset }}
+            dist/plugin.toml
