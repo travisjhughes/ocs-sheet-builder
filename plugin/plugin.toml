@@ -1,11 +1,11 @@
 [plugin]
-id = "opencad.title_block_builder"
-name = "Title Block Builder"
+id = "opencad.sheet_builder"
+name = "Sheet Builder"
 version = "0.1.0"
-description = "Builds title blocks with borders, puts them on sheets and manages them"
+description = "Sets up sheets: builds title blocks with borders, places and fills them, and keeps them right"
 author = "Travis Hughes"
 license = "GPL-3.0-only"
-repository = "travisjhughes/ocs-title-block-builder"
+repository = "travisjhughes/ocs-sheet-builder"
 
 [opencad]
 api_version = 107

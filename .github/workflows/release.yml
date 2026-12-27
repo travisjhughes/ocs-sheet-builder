@@ -20,13 +20,13 @@ jobs:
         include:
           - os: ubuntu-latest
             ext: so
-            asset: opencad.title_block_builder-linux-x86_64.so
+            asset: opencad.sheet_builder-linux-x86_64.so
           - os: windows-latest
             ext: dll
-            asset: opencad.title_block_builder-windows-x86_64.dll
+            asset: opencad.sheet_builder-windows-x86_64.dll
           - os: macos-latest
             ext: dylib
-            asset: opencad.title_block_builder-macos-aarch64.dylib
+            asset: opencad.sheet_builder-macos-aarch64.dylib
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -42,7 +42,7 @@ jobs:
           ASSET: ${{ matrix.asset }}
         run: |
           mkdir -p dist
-          cp target/release/*ocs_title_block_builder."$EXT" "dist/$ASSET"
+          cp target/release/*ocs_sheet_builder."$EXT" "dist/$ASSET"
           # The program starts a plugin only when both know the same shapes of
           # the drawing objects. This names the ones of this build.
           schema=$(sed -n 's/.*"wire_schema":"\([^"]*\)".*/\1/p' target/release/build/ocs_plugin_api-*/out/version_info.json | head -1)

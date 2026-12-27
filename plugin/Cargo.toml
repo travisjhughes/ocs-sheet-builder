@@ -1,8 +1,8 @@
 [package]
-name = "ocs-title-block-builder"
+name = "ocs-sheet-builder"
 version = "0.1.0"
 edition = "2021"
-description = "Builds title blocks with borders, puts them on sheets and manages them, in Open CAD Studio."
+description = "Sets up sheets with title blocks in Open CAD Studio."
 license = "GPL-3.0-only"
 
 [lib]

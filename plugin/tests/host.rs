@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::time::{Duration, Instant};
 
-const ID: &str = "opencad.title_block_builder";
+const ID: &str = "opencad.sheet_builder";
 
 struct Host {
     child: Child,
@@ -22,7 +22,7 @@ struct Host {
 }
 
 fn library() -> PathBuf {
-    let name = format!("{}ocs_title_block_builder{}", std::env::consts::DLL_PREFIX, std::env::consts::DLL_SUFFIX);
+    let name = format!("{}ocs_sheet_builder{}", std::env::consts::DLL_PREFIX, std::env::consts::DLL_SUFFIX);
     // Cargo puts the library for the tests beside the test program.
     std::env::current_exe().unwrap().with_file_name(name)
 }

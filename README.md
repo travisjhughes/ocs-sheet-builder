@@ -1,6 +1,6 @@
-# Title Block Builder
+# Sheet Builder
 
-A plugin for [Open CAD Studio](https://github.com/HakanSeven12/OpenCADStudio). It builds title blocks with a border, puts them on sheets, fills them in, and keeps all sheets of a drawing right.
+A plugin for [Open CAD Studio](https://github.com/HakanSeven12/OpenCADStudio). It sets up sheets: it builds title blocks with a border, puts them on sheets with a viewport that fits, fills them in, and keeps all sheets of a drawing right.
 
 ![The cells of a title block](docs/images/cells.png)
 
@@ -9,10 +9,10 @@ A plugin for [Open CAD Studio](https://github.com/HakanSeven12/OpenCADStudio). I
 ## Install
 
 1. Open the **Plugin Manager** in Open CAD Studio.
-2. Enter `travisjhughes/ocs-title-block-builder` and install it.
+2. Enter `travisjhughes/ocs-sheet-builder` and install it.
 3. Restart the program if it asks for it.
 
-The plugin has a ribbon tab of its own, **Title Blocks**. It needs a version of Open CAD Studio after 2026.52 (plugin API 107), on Windows (x86-64), macOS (Apple silicon) or Linux (x86-64). The web version of the program has no plugins.
+The plugin has a ribbon tab of its own, **Sheet Builder**. It needs a version of Open CAD Studio after 2026.52 (plugin API 107), on Windows (x86-64), macOS (Apple silicon) or Linux (x86-64). The web version of the program has no plugins.
 
 ## Commands
 

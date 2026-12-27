@@ -813,7 +813,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "ocs-title-block-builder"
+name = "ocs-sheet-builder"
 version = "0.1.0"
 dependencies = [
  "image",

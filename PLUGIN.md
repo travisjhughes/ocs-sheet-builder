@@ -1,4 +1,4 @@
-# Title Block Builder (`opencad.title_block_builder`)
+# Sheet Builder (`opencad.sheet_builder`)
 
 ## Commands
 
@@ -28,6 +28,6 @@ The JSON has a `version`. The plugin refuses a newer one than it knows and chang
 
 ## Files
 
-- The folder of the library is in `ocs-title-block-builder/settings.json` in the settings folder of the user.
+- The folder of the library is in `ocs-sheet-builder/settings.json` in the settings folder of the user.
 - A library file is written under a temporary name and then renamed, so a write that fails leaves the old file.
 - The plugin uses no network.

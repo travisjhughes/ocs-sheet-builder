@@ -20,7 +20,7 @@ fn file() -> Option<PathBuf> {
     } else {
         from("XDG_CONFIG_HOME").or_else(|| Some(from("HOME")?.join(".config")))?
     };
-    Some(base.join("ocs-title-block-builder").join("settings.json"))
+    Some(base.join("ocs-sheet-builder").join("settings.json"))
 }
 
 fn read_from(file: &Path) -> Settings {

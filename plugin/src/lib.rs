@@ -1,4 +1,4 @@
-//! Title Block Builder, a plugin for Open CAD Studio.
+//! Sheet Builder, a plugin for Open CAD Studio.
 
 // `export_plugin!` of the program makes such a function.
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
@@ -39,10 +39,10 @@ use crate::title_block::change::Join;
 
 // Keep these fields the same as in `plugin.toml`.
 static MANIFEST: PluginManifest = PluginManifest {
-    id: "opencad.title_block_builder",
-    name: "Title Block Builder",
+    id: "opencad.sheet_builder",
+    name: "Sheet Builder",
     version: env!("CARGO_PKG_VERSION"),
-    description: "Builds title blocks with borders, puts them on sheets and manages them",
+    description: "Sets up sheets: builds title blocks with borders, places and fills them, and keeps them right",
     api_version: ApiVersion::CURRENT,
     ribbon_order: 60,
     xdata_apps: &["OCS_TITLEBLOCK"],
@@ -114,14 +114,15 @@ impl Module {
                 include_bytes!("../assets/title_block_manage.svg"),
             ),
         ];
-        let title = word(t!("Title Blocks"));
-        Self { title, groups: vec![RibbonGroup { title, tools }] }
+        // The name of the plugin is the same in every language.
+        let group = RibbonGroup { title: word(t!("Title Blocks")), tools };
+        Self { title: MANIFEST.name, groups: vec![group] }
     }
 }
 
 impl CadModule for Module {
     fn id(&self) -> &'static str {
-        "title_block_builder"
+        "sheet_builder"
     }
     fn title(&self) -> &'static str {
         self.title
