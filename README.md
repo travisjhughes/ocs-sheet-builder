@@ -48,6 +48,8 @@ The logo is kept in the drawing. An SVG file becomes lines and filled areas, whi
 
 Run `TITLEBLOCKPLACE`. A new sheet gets the paper of the title block and one viewport that shows the whole model, at the largest scale of the list that fits.
 
+On a sheet that is there, one viewport that reaches out of the free space is made to fit. It keeps a scale that you chose. Clear **Make the viewport fit in the free space** to leave it as it is. Several viewports, those with a shape of their own and those of Plan Sheets always stay.
+
 On a sheet that has a title block, the new one takes its place. Values with the same short name stay. When other values would go, the window lists them and asks first.
 
 ## Change it later

@@ -23,7 +23,7 @@ use crate::paper::PaperUnits;
 use crate::place::{Origin, PlaceRequest};
 use crate::title_block::block::{self, same, same_block, Logo, LAYER};
 use crate::title_block::change::{add_revision, carry, change, replaced, Change, Values};
-use crate::title_block::layout::{layout, Layout, Rect};
+use crate::title_block::layout::{layout, Layout};
 use crate::title_block::{store, Design, Source};
 use crate::wizard::BuildRequest;
 
@@ -107,6 +107,27 @@ fn references<'a>(document: &'a Document, name: &'a str) -> impl Iterator<Item =
 /// The name of the block as the drawing spells it.
 fn spelled(document: &Document, name: &str) -> Option<String> {
     document.block_records.get(name).map(|own| own.name.clone())
+}
+
+/// Where a viewport goes, in the units of its layout.
+#[derive(Clone, Copy)]
+struct Space {
+    center: Vector3,
+    size: (f64, f64),
+}
+
+impl Space {
+    /// In `free`, given in millimetres from the `corner` of the paper as left,
+    /// bottom, right and top, with a gap around it.
+    fn new([left, bottom, right, top]: [f64; 4], corner: (f64, f64), unit: f64) -> Self {
+        let (w, h) = (right - left, top - bottom);
+        let gap = 5.0_f64.min(w.min(h) * 0.1);
+        let middle = |a: f64, b: f64| (a + b) / 2.0 * unit;
+        Self {
+            center: Vector3::new(corner.0 + middle(left, right), corner.1 + middle(bottom, top), 0.0),
+            size: ((w - 2.0 * gap) * unit, (h - 2.0 * gap) * unit),
+        }
+    }
 }
 
 impl Writer<'_> {
@@ -580,8 +601,15 @@ impl Writer<'_> {
             })
             .collect();
         self.set_values(handle, &typed)?;
+        let space = Space::new(new.free_mm(design), (x, y), unit);
         if request.new {
-            self.first_view(design, new.free, (x, y), unit)?;
+            self.first_view(space)?;
+        } else if request.fit {
+            let own = page::layout(self.document(), tab).ok_or_else(|| no_layout(tab))?;
+            let windows = page::windows(self.document(), own);
+            if let page::Room::Fit(handle) = windows.room(new.free_mm(design)) {
+                self.fit_view(handle, space)?;
+            }
         }
         let (mut sheets, _) = drawing::title_sheets(self.document());
         sheets.retain(|sheet| sheet.insert == handle);
@@ -593,19 +621,50 @@ impl Writer<'_> {
         Ok(())
     }
 
-    /// The first viewport of a new layout, which is on the screen: all of the
-    /// model in `free`, at the largest scale of the list that shows it all.
-    fn first_view(
-        &mut self,
-        design: &Design,
-        free: Rect,
-        corner: (f64, f64),
-        unit: f64,
-    ) -> Result<()> {
-        let mm = design.sheet.units.to_mm(1.0);
-        let gap = 5.0_f64.min(free.w.min(free.h) * mm * 0.1);
-        let size = |own: f64| (own * mm - 2.0 * gap) * unit;
-        let (width, height) = (size(free.w), size(free.h));
+    /// Makes the first viewport of a new layout, which is on the screen.
+    fn first_view(&mut self, space: Space) -> Result<()> {
+        let mut view = Viewport::new();
+        view.center = space.center;
+        (view.width, view.height) = space.size;
+        view.view_height = space.size.1;
+        let handle = self.add(EntityType::Viewport(Box::new(view)))?;
+        self.show_model(handle)
+    }
+
+    /// Puts the only viewport of the layout on the screen in `space`.
+    fn fit_view(&mut self, handle: Handle, space: Space) -> Result<()> {
+        let mut own = self.viewport(handle)?;
+        let scale = page::scale_of(&own);
+        // The program zooms a viewport of its own to the model. One that
+        // someone gave a scale, a turn or a view keeps it.
+        let direction = own.view_direction;
+        let is_plan = direction.x.abs() + direction.y.abs() < 1e-9 && direction.z > 0.0;
+        let keep = own.status.locked
+            || !is_plan
+            || own.twist_angle.abs() > 1e-9
+            || page::is_listed(self.document(), scale);
+        own.center = space.center;
+        (own.width, own.height) = space.size;
+        own.view_height = own.height / scale;
+        self.update(vec![EntityType::Viewport(own)])?;
+        if keep || self.extents().is_none() {
+            return Ok(());
+        }
+        self.show_model(handle)
+    }
+
+    fn viewport(&self, handle: Handle) -> Result<Box<Viewport>> {
+        match self.document().get_entity(handle) {
+            Some(EntityType::Viewport(own)) => Ok(own.clone()),
+            _ => Err(refused(t!("an object cannot be changed"))),
+        }
+    }
+
+    /// Shows all of the model in the only viewport of the layout on the
+    /// screen, at the largest scale of the list that shows it all.
+    fn show_model(&mut self, handle: Handle) -> Result<()> {
+        let own = self.viewport(handle)?;
+        let (width, height) = (own.width, own.height);
         let model = self.extents().map(|(min, max)| {
             let middle = ((min.0 + max.0) / 2.0, (min.1 + max.1) / 2.0);
             (middle, (max.0 - min.0, max.1 - min.1))
@@ -617,19 +676,15 @@ impl Writer<'_> {
                 (target, page::best_scale(document, most))
             }
             // With nothing to show yet the view stays free to move.
-            None => ((0.0, 0.0), (Some("1:1".to_string()), page::paper_in_unit(document) * unit)),
+            None => {
+                let layouts = page::layouts(document);
+                let own = layouts.iter().find(|page| page.block_record == own.common.owner_handle);
+                let unit = own.map_or(1.0, |own| page::units_in_mm(own));
+                ((0.0, 0.0), (Some("1:1".to_string()), page::paper_in_unit(document) * unit))
+            }
         };
-        let mut view = Viewport::new();
-        view.center = Vector3::new(
-            corner.0 + (free.x + free.w / 2.0) * mm * unit,
-            corner.1 + (free.y + free.h / 2.0) * mm * unit,
-            0.0,
-        );
-        (view.width, view.height) = (width, height);
-        view.view_height = height / factor;
-        let handle = self.add(EntityType::Viewport(Box::new(view)))?;
         // The program links the scale of the notes when a command sets the
-        // scale inside the viewport. A new layout has only this one.
+        // scale inside the viewport. The layout has only this one.
         self.run("MSPACE".into())?;
         let named = scale.as_deref().filter(|own| !own.contains(char::is_whitespace));
         let set = match named {
@@ -640,10 +695,7 @@ impl Writer<'_> {
         };
         self.run("PSPACE".into())?;
         set?;
-        let Some(EntityType::Viewport(own)) = self.document().get_entity(handle).cloned() else {
-            return Err(refused(t!("an object cannot be changed")));
-        };
-        let mut own = own;
+        let mut own = self.viewport(handle)?;
         own.view_target = Vector3::new(target.0, target.1, 0.0);
         own.view_center = Vector3::ZERO;
         own.view_height = own.height / factor;

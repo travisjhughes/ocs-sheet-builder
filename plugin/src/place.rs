@@ -8,6 +8,7 @@ use ocs_plugin_api::dialog::{ControlWidth, DialogControl, VerticalAlign};
 use crate::drawing::{lost_lines, shared_values, Block, Drawing, TitleSheet};
 use crate::form::{danger, group, line, note, sketch, Form};
 use crate::library;
+use crate::page::Room;
 use crate::preview::Preview;
 use crate::questions;
 use crate::title_block::block::{same, same_block};
@@ -41,6 +42,7 @@ pub enum Msg {
     Layout(Option<String>),
     Name(String),
     Page(bool),
+    Fit(bool),
     Value(String, String),
     Shared(String, String),
     /// The value of a property that sheets had their own of.
@@ -66,6 +68,8 @@ pub struct PlaceRequest {
     pub layout: String,
     pub new: bool,
     pub page: bool,
+    /// Makes the viewport fit in the free space.
+    pub fit: bool,
     pub values: Values,
     pub shared: Vec<(String, String)>,
 }
@@ -78,6 +82,7 @@ pub struct State {
     layout: Option<String>,
     name: String,
     page: bool,
+    fit: bool,
     values: Values,
     shared: BTreeMap<String, String>,
     joined: Vec<(String, String)>,
@@ -107,6 +112,7 @@ impl State {
             loaded: None,
             clash: None,
             page: true,
+            fit: true,
             values: Values::new(),
             shared: BTreeMap::new(),
             joined: Vec::new(),
@@ -147,6 +153,7 @@ impl State {
             }
             M::Name(name) => self.name = name,
             M::Page(page) => self.page = page,
+            M::Fit(fit) => self.fit = fit,
             M::Value(tag, value) => {
                 self.values.insert(tag, value);
             }
@@ -205,6 +212,15 @@ impl State {
             }
             (_, None) => self.layout.is_some(),
             (None, _) => false,
+        }
+    }
+
+    /// The room for the viewports that are on the chosen layout.
+    fn room(&self) -> Room {
+        let windows = self.layout.as_ref().and_then(|name| self.drawing.windows.get(name));
+        match (windows, self.design(), self.parts()) {
+            (Some(windows), Some(design), Some(parts)) => windows.room(parts.free_mm(design)),
+            _ => Room::Enough,
         }
     }
 
@@ -373,6 +389,7 @@ impl State {
             layout: name,
             new,
             page: self.page && self.other_page(),
+            fit: self.fit,
             values: own
                 .into_iter()
                 .map(|(tag, _, value)| (tag, value))
@@ -431,6 +448,16 @@ impl State {
         if self.layout.is_some() && self.other_page() {
             let label = t!("Give the sheet the paper size of the title block");
             controls.push(form.check("page", &label, self.page, Some(Msg::Page)));
+        }
+        match self.room() {
+            Room::Enough => {}
+            Room::Fit(_) => {
+                let label = t!("Make the viewport fit in the free space");
+                controls.push(form.check("fit", &label, self.fit, Some(Msg::Fit)));
+            }
+            Room::Crowded => controls.push(note(t!(
+                "Viewports of this sheet reach out of the free space. They stay as they are."
+            ))),
         }
         controls
     }

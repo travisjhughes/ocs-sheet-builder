@@ -244,6 +244,86 @@ pub fn views(document: &Document) -> BTreeMap<Handle, Views> {
     found
 }
 
+/// The viewports of a layout, and where its paper is.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Windows {
+    corner: (f64, f64),
+    /// The units of the layout in a millimetre.
+    unit: f64,
+    views: Vec<Window>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct Window {
+    handle: Handle,
+    /// Left, bottom, right and top.
+    sides: [f64; 4],
+    /// It has a shape of its own, or its size belongs to a set of sheets.
+    fixed: bool,
+}
+
+/// How the viewports of a layout stand to the free space of a title block.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Room {
+    /// They are all in it.
+    Enough,
+    /// This is the only one, and it can be made to fit.
+    Fit(Handle),
+    /// They reach out of it, and only the user knows where they belong.
+    Crowded,
+}
+
+pub fn windows(document: &Document, layout: &Layout) -> Windows {
+    /// Marks the viewports of Plan Sheets, whose match lines need their size.
+    const PLAN_SHEETS: &str = "OCS_PLANSHEETS";
+    let views = views(document).remove(&layout.block_record).unwrap_or_default();
+    let own = views.into_iter().filter_map(|(handle, _)| {
+        let EntityType::Viewport(vp) = document.get_entity(handle)? else {
+            return None;
+        };
+        let (x, y, w, h) = (vp.center.x, vp.center.y, vp.width / 2.0, vp.height / 2.0);
+        let mut records = vp.common.extended_data.records().iter();
+        Some(Window {
+            handle,
+            sides: [x - w, y - h, x + w, y + h],
+            fixed: !vp.clip_boundary_handle.is_null()
+                || records.any(|own| own.application_name == PLAN_SHEETS),
+        })
+    });
+    Windows {
+        views: own.collect(),
+        corner: paper_corner(layout),
+        unit: units_in_mm(layout),
+    }
+}
+
+impl Windows {
+    /// `free` is the free space in millimetres from the corner of the paper:
+    /// left, bottom, right and top.
+    pub fn room(&self, free: [f64; 4]) -> Room {
+        // A viewport can lie on the line of the border.
+        let edge = 0.5 * self.unit;
+        let [left, bottom, right, top] = free.map(|own| own * self.unit);
+        let (x, y) = self.corner;
+        let inside = |own: &Window| {
+            own.sides[0] >= x + left - edge
+                && own.sides[1] >= y + bottom - edge
+                && own.sides[2] <= x + right + edge
+                && own.sides[3] <= y + top + edge
+        };
+        match self.views.as_slice() {
+            all if all.iter().all(inside) => Room::Enough,
+            [own] if !own.fixed => Room::Fit(own.handle),
+            _ => Room::Crowded,
+        }
+    }
+}
+
+/// Whether `scale` is one that someone chose, and not what a zoom gave.
+pub fn is_listed(document: &Document, scale: f64) -> bool {
+    scales(document).iter().any(|(_, own)| (own / scale - 1.0).abs() < 1e-6)
+}
+
 /// The paper units that `vp` has for one unit of the model.
 pub fn scale_of(vp: &Viewport) -> f64 {
     if vp.view_height.abs() > 1e-9 {

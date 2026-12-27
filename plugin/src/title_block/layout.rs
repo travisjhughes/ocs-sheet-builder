@@ -101,6 +101,15 @@ pub struct Layout {
     pub logo: Option<Rect>,
 }
 
+impl Layout {
+    /// The space for the viewports in millimetres from the corner of the
+    /// paper: left, bottom, right and top.
+    pub fn free_mm(&self, design: &Design) -> [f64; 4] {
+        let own = self.free;
+        [own.x, own.y, own.x + own.w, own.top()].map(|size| design.sheet.units.to_mm(size))
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LayoutError {
     /// The margins and the cells leave no room.

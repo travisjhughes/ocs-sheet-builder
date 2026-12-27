@@ -455,6 +455,86 @@ fn a_revision_goes_on_the_picked_sheets_and_says_when_one_goes() {
     assert_eq!(numbers(&mut host, "S-02"), ["A", "", ""]);
 }
 
+/// The left, bottom, right and top of a viewport.
+fn sides(view: &Value) -> [f64; 4] {
+    let own = |path: &str| {
+        let value = view["properties"].pointer(path).and_then(Value::as_f64);
+        value.unwrap_or_else(|| panic!("{path}: {view}"))
+    };
+    let (x, y) = (own("/center/x"), own("/center/y"));
+    let (w, h) = (own("/width") / 2.0, own("/height") / 2.0);
+    [x - w, y - h, x + w, y + h]
+}
+
+fn place_on_layout1(host: &mut Host, more: &[&str]) {
+    host.run("TITLEBLOCKPLACE");
+    host.all(&["block=Company", "sheet=Layout1"]);
+    host.all(more);
+    host.all(&["submit"]);
+    assert!(host.window().is_null(), "{}", host.window()["values"]);
+}
+
+fn open_layout1(host: &mut Host) {
+    // As a click on its tab does; the request for it only looks at the layout.
+    host.run("-LAYOUT S Layout1");
+    host.settle();
+    assert!(!host.query("Viewport").is_empty());
+}
+
+/// The program gives a layout a viewport when it is opened first, and that one
+/// knows of no title block.
+#[test]
+fn a_viewport_that_was_there_goes_in_the_free_space() {
+    for opened in [false, true] {
+        let Some(mut host) = Host::start() else { return };
+        host.line([10_000.0, 5_000.0]);
+        host.build("Company", &[]);
+        host.put("Company", "Made", &[]);
+        let right = sides(&host.views("Made")[0]);
+        if opened {
+            open_layout1(&mut host);
+        }
+        place_on_layout1(&mut host, &[]);
+        let views = host.views("Layout1");
+        assert_eq!(views.len(), 1);
+        for (own, right) in sides(&views[0]).iter().zip(right) {
+            assert!((own - right).abs() < 0.01, "{views:?} for {right:?}");
+        }
+        assert_eq!(host.value("Layout1", "SCALE"), host.value("Made", "SCALE"));
+        host.undo();
+        if opened {
+            let handle = &views[0]["handle"];
+            let all = host.query("Viewport");
+            let own = all.iter().find(|own| own["handle"] == *handle).unwrap();
+            assert!(sides(own)[1] < 40.0, "{own}");
+        }
+    }
+}
+
+#[test]
+fn a_viewport_keeps_what_someone_chose() {
+    let Some(mut host) = Host::start() else { return };
+    host.line([10_000.0, 5_000.0]);
+    host.build("Company", &[]);
+    open_layout1(&mut host);
+    place_on_layout1(&mut host, &["fit=0"]);
+    let view = host.views("Layout1").remove(0);
+    assert!(sides(&view)[1] < 40.0, "it was not to change");
+    host.scale(&view, 200.0);
+    place_on_layout1(&mut host, &[]);
+    let view = host.views("Layout1").remove(0);
+    assert!(sides(&view)[1] > 40.0, "{view}");
+    assert_eq!(host.value("Layout1", "SCALE"), "1:200");
+    // With two of them only the user knows where they belong.
+    let made = host.act(json!({"op": "viewport_create", "layout": "Layout1", "rect": [10, 10, 100, 100]}));
+    assert_eq!(made["ok"], true, "{made}");
+    let sizes = |host: &mut Host| host.views("Layout1").iter().map(sides).collect::<Vec<_>>();
+    let before = sizes(&mut host);
+    assert_eq!(before.len(), 2);
+    place_on_layout1(&mut host, &[]);
+    assert_eq!(sizes(&mut host), before);
+}
+
 #[test]
 fn the_scale_follows_its_viewport_in_the_same_undo_step() {
     let Some(mut host) = Host::start() else { return };
@@ -918,7 +998,7 @@ fn a_new_paper_keeps_the_units_and_the_views_of_a_sheet() {
     assert_eq!(units(&mut host), Some(0), "the sheet is not in inches");
     let views = host.views("S-01");
     host.run("TITLEBLOCKPLACE");
-    host.all(&["block=Metric", "sheet=S-01", "submit"]);
+    host.all(&["block=Metric", "sheet=S-01", "fit=0", "submit"]);
     assert!(host.window().is_null());
     assert_eq!(units(&mut host), Some(0));
     let page = host.page("S-01");
@@ -927,6 +1007,16 @@ fn a_new_paper_keeps_the_units_and_the_views_of_a_sheet() {
     assert_eq!(host.views("S-01").iter().map(place).collect::<Vec<_>>(), views.iter().map(place).collect::<Vec<_>>());
     let wide = host.insert("S-01")["bounds"]["max"][0].as_f64().unwrap();
     assert!((wide - 410.0 / 25.4).abs() < 1e-6, "{wide}");
+    // Larger than the new paper, the viewport gets smaller and keeps its scale.
+    host.run("TITLEBLOCKPLACE");
+    host.all(&["block=Metric", "sheet=S-01", "submit"]);
+    let own = host.views("S-01").remove(0);
+    assert!(sides(&own)[2] < 410.0 / 25.4, "{own}");
+    let scale = |own: &Value| {
+        let size = |key: &str| own["properties"][key].as_f64().unwrap();
+        size("height") / size("view_height")
+    };
+    assert!((scale(&own) / scale(&views[0]) - 1.0).abs() < 1e-9);
 }
 
 #[test]
