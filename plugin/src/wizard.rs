@@ -64,6 +64,8 @@ pub enum Msg {
     Style(Style),
     Select(u32),
     Swap(u32, u32),
+    /// A click or a drag in the picture: what, and where.
+    Point(String, Vec<[f32; 2]>),
     Move(Direction),
     Split(Axis),
     Add,
@@ -108,6 +110,9 @@ pub struct BuildRequest {
     pub shared: Vec<(String, String)>,
 }
 
+/// The step with the cells.
+pub(crate) const CELLS: usize = 2;
+
 pub struct State {
     pub(crate) drawing: Drawing,
     pub(crate) start: Start,
@@ -116,6 +121,8 @@ pub struct State {
     pub(crate) note: Option<String>,
     pub(crate) step: usize,
     pub(crate) selected: u32,
+    /// The cell that the user drags, and the one under the pointer.
+    pub(crate) drag: Option<(u32, Option<u32>)>,
     pub(crate) more: bool,
     /// The number being typed.
     pub(crate) typed: Option<(Number, String)>,
@@ -181,6 +188,7 @@ impl State {
             note: None,
             step: 0,
             selected: 1,
+            drag: None,
             more: false,
             typed: None,
             words: String::new(),
@@ -255,6 +263,22 @@ impl State {
             Some(Content::Text { text, .. }) => text.clone(),
             _ => String::new(),
         };
+    }
+
+    /// A click chooses a cell; a drag onto another cell changes the places of
+    /// the two.
+    fn point(&mut self, action: &str, points: &[[f32; 2]]) {
+        if self.step != CELLS {
+            return;
+        }
+        let (picture, size) = self.picture();
+        let cells: Vec<_> = points.iter().map(|at| picture.cell_at(size, *at)).collect();
+        match (action, &cells[..]) {
+            ("click", [Some(id)]) => self.select(*id),
+            ("drag", [Some(from), to]) => self.drag = Some((*from, to.filter(|to| to != from))),
+            ("drop", [Some(from), Some(to)]) if from != to => self.edit(Msg::Swap(*from, *to)),
+            _ => {}
+        }
     }
 
     /// Starts from `start`.
@@ -499,6 +523,7 @@ impl State {
 
     /// Carries out what only changes the wizard.
     pub fn edit(&mut self, message: Msg) {
+        self.drag = None;
         use Msg as M;
         if message == M::Nothing {
             return;
@@ -548,6 +573,7 @@ impl State {
                     self.select(a);
                 }
             }
+            M::Point(action, points) => self.point(&action, &points),
             M::Move(to) => self.touched |= self.design.move_cell(self.selected, to),
             M::Split(axis) => {
                 let new = self.design.split_cell(self.selected, axis);
@@ -788,5 +814,78 @@ impl State {
             library,
             shared,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::title_block::layout::bare_cells;
+
+    /// The points in the middle of the first and of the last cell, as the user
+    /// sees them.
+    fn ends(own: &State) -> [(u32, [f32; 2]); 2] {
+        let (picture, size) = own.picture();
+        let cells = bare_cells(&own.design).unwrap().1;
+        [cells[0].0, cells[cells.len() - 1].0].map(|id| {
+            let hits = (0..size.0 as usize).step_by(4).flat_map(|x| {
+                (0..size.1 as usize).step_by(4).map(move |y| [x as f32, y as f32])
+            });
+            let hits: Vec<_> = hits.filter(|at| picture.cell_at(size, *at) == Some(id)).collect();
+            (id, hits[hits.len() / 2])
+        })
+    }
+
+    fn at_cells() -> State {
+        let mut own = State::new(Drawing::default());
+        own.edit(Msg::Step(CELLS));
+        own
+    }
+
+    fn tell(own: &mut State, action: &str, points: &[[f32; 2]]) {
+        own.edit(Msg::Point(action.into(), points.to_vec()));
+    }
+
+    #[test]
+    fn a_click_chooses_the_cell() {
+        let mut own = at_cells();
+        for (id, at) in ends(&own) {
+            tell(&mut own, "click", &[at]);
+            assert_eq!(own.selected, id);
+        }
+        let before = own.selected;
+        tell(&mut own, "click", &[[-5.0, 3.0]]);
+        assert_eq!(own.selected, before);
+        // The other pages show the picture only.
+        own.edit(Msg::Step(1));
+        let at = ends(&own)[0].1;
+        tell(&mut own, "click", &[at]);
+        assert_eq!(own.selected, before);
+        assert!(own.form().def.pointer.is_empty());
+    }
+
+    #[test]
+    fn a_drag_marks_the_target_and_a_drop_changes_the_places() {
+        let mut own = at_cells();
+        let [(first, a), (last, b)] = ends(&own);
+        let marks = |own: &State| (own.picture().0.selected, own.picture().0.target);
+        tell(&mut own, "drag", &[a, a]);
+        assert_eq!(marks(&own), (Some(first), None));
+        tell(&mut own, "drag", &[a, b]);
+        assert_eq!(marks(&own), (Some(first), Some(last)));
+        tell(&mut own, "drag", &[a, [-9.0, -9.0]]);
+        assert_eq!(marks(&own), (Some(first), None));
+        let design = own.design.clone();
+        for (action, to) in [("drop", a), ("drop", [-9.0, -9.0]), ("drag_cancel", b)] {
+            tell(&mut own, "drag", &[a, b]);
+            let points = if action == "drop" { vec![a, to] } else { vec![a] };
+            tell(&mut own, action, &points);
+            assert_eq!(marks(&own).1, None, "{action}");
+            assert!(own.design == design, "{action}");
+        }
+        tell(&mut own, "drop", &[a, b]);
+        let [(first_now, _), (last_now, _)] = ends(&own);
+        assert_eq!((first_now, last_now), (last, first));
+        assert_eq!(own.selected, first);
     }
 }

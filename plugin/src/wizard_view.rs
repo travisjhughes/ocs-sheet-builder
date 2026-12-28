@@ -9,7 +9,7 @@ use crate::preview::Preview;
 use crate::questions;
 use crate::title_block::edit::Direction;
 use crate::title_block::{Align, Axis, Cell, Content, Field, Source, Style, MOST_REVISIONS};
-use crate::wizard::{Kind, Msg, Number, Start, State, LAST_STEP};
+use crate::wizard::{Kind, Msg, Number, Start, State, CELLS, LAST_STEP};
 
 /// The lineweights of the border, in hundredths of a millimetre.
 const WEIGHTS: [i16; 7] = [25, 35, 50, 70, 100, 140, 200];
@@ -347,23 +347,11 @@ impl State {
             steps.push(form.page(&format!("step_{n}"), &label, n == self.step, Msg::Step(n)));
         }
         form.push(row(steps));
-        let cells = self.step == 2;
-        let preview = Preview {
-            design: &self.design,
-            has_logo: self.logo.is_some(),
-            selected: cells.then_some(self.selected),
-            problem: self.problem_cell(),
-            near: cells,
-            values: None,
-            frames: Vec::new(),
-        };
-        // A long strip needs less height, which leaves the room to its settings.
-        let area = crate::title_block::layout::layout(&self.design).ok().filter(|_| cells).map(|own| own.area);
-        let height = area.map_or(PICTURE.1, |own| {
-            (PICTURE.0 * (own.h / own.w) as f32 + 24.0).clamp(110.0, PICTURE.1)
-        });
-        let size = (PICTURE.0, height);
-        form.push(sketch("picture", size, preview.items(size)));
+        let (picture, size) = self.picture();
+        form.push(sketch("picture", size, picture.items(size)));
+        if self.step == CELLS {
+            form.pointer("picture", |(action, points)| Msg::Point(action, points));
+        }
         let page = match self.step {
             0 => self.sheet_page(&mut form),
             1 => self.style_page(&mut form),
@@ -383,6 +371,27 @@ impl State {
             form.push(back);
         }
         form
+    }
+
+    /// The picture of the title block, and its size.
+    pub(crate) fn picture(&self) -> (Preview<'_>, (f32, f32)) {
+        let cells = self.step == CELLS;
+        let preview = Preview {
+            design: &self.design,
+            has_logo: self.logo.is_some(),
+            selected: cells.then_some(self.drag.map_or(self.selected, |(from, _)| from)),
+            problem: self.problem_cell(),
+            target: self.drag.and_then(|(_, to)| to),
+            near: cells,
+            values: None,
+            frames: Vec::new(),
+        };
+        // A long strip needs less height, which leaves the room to its settings.
+        let area = crate::title_block::layout::layout(&self.design).ok().filter(|_| cells).map(|own| own.area);
+        let height = area.map_or(PICTURE.1, |own| {
+            (PICTURE.0 * (own.h / own.w) as f32 + 24.0).clamp(110.0, PICTURE.1)
+        });
+        (preview, (PICTURE.0, height))
     }
 }
 

@@ -707,6 +707,7 @@ impl State {
                 has_logo: true,
                 selected: None,
                 problem: None,
+                target: None,
                 near: false,
                 values: Some(self.shown_values()),
                 frames: frames.clone(),

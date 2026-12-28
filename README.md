@@ -12,7 +12,7 @@ A plugin for [Open CAD Studio](https://github.com/HakanSeven12/OpenCADStudio). I
 2. Enter `travisjhughes/ocs-sheet-builder` and install it.
 3. Restart the program if it asks for it.
 
-The plugin has a ribbon tab of its own, **Sheet Builder**. It needs a version of Open CAD Studio with plugin API 108, on Windows (x86-64), macOS (Apple silicon) or Linux (x86-64). The web version of the program has no plugins.
+The plugin has a ribbon tab of its own, **Sheet Builder**. It needs a version of Open CAD Studio with plugin API 109, on Windows (x86-64), macOS (Apple silicon) or Linux (x86-64). The web version of the program has no plugins.
 
 ## Commands
 
@@ -40,7 +40,7 @@ A cell can have a value, a fixed text, the logo, a table of revisions, or nothin
 | **Different on each sheet** | You type it for each sheet, such as the title. |
 | **Filled in** | The name of the sheet or of the file, the date of the plot or of the last save, or the scale of the sheet. |
 
-**Change places with** and the **Move** buttons put a cell in another place.
+Click a cell in the picture to choose it. Drag it onto another cell to change the places of the two. **Change places with** and the **Move** buttons do the same without a mouse.
 
 The logo is kept in the drawing. An SVG file becomes lines and filled areas, which plot sharp at any size. One with effects that lines cannot show, such as gradients, becomes a picture. Links in an SVG to other files are not followed: a linked picture is left out, and the wizard tells you. What a PNG or JPEG file holds besides the picture, such as where a photo was taken, does not go into the drawing.
 

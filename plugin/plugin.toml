@@ -8,7 +8,7 @@ license = "GPL-3.0-only"
 repository = "travisjhughes/ocs-sheet-builder"
 
 [opencad]
-api_version = 108
+api_version = 109
 ribbon_order = 60
 command_prefixes = ["TITLEBLOCK"]
 xdata_apps = ["OCS_TITLEBLOCK"]

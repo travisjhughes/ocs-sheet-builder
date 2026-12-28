@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use ocs_plugin_api::dialog::{
     list_row_id, ButtonStyle, ControlWidth, DialogActionResponse, DialogControl as C, DialogDef,
-    DialogEvent, DialogRow, DialogValue as V, SketchItem, TableColumnKind, TextStyle,
+    DialogEvent, DialogRow, DialogValue as V, PointerUse, SketchItem, TableColumnKind, TextStyle,
 };
 
 /// The button that the program draws at the bottom.
@@ -24,6 +24,8 @@ enum Bind<M> {
     /// The path, and whether it was picked and not typed.
     Path(Send<(PathBuf, bool), M>),
     Table(Send<Cell, M>),
+    /// The action and the points of it.
+    Pointer(Send<(String, Vec<[f32; 2]>), M>),
 }
 
 pub struct Form<M> {
@@ -119,6 +121,16 @@ impl<M: Clone + std::marker::Send + 'static> Form<M> {
             None => self.def.disabled.push(id.to_string()),
         }
         C::Checkbox { id: id.to_string(), label: label.to_string(), default: on }
+    }
+
+    /// The sketch `id` tells of clicks and drags.
+    pub fn pointer(
+        &mut self,
+        id: &str,
+        send: impl Fn((String, Vec<[f32; 2]>)) -> M + std::marker::Send + 'static,
+    ) {
+        self.binds.insert(id.to_string(), Bind::Pointer(Box::new(send)));
+        self.def.pointer.insert(id.to_string(), PointerUse::Live);
     }
 
     /// A list to choose one of `options` from. None is shown as chosen when
@@ -255,6 +267,9 @@ impl<M: Clone + std::marker::Send + 'static> Form<M> {
             }
             (Some(Bind::Path(send)), Some(V::FilePath(path))) => {
                 Some(send((PathBuf::from(path), event.action == "pick")))
+            }
+            (Some(Bind::Pointer(send)), Some(V::PreviewPoints(points))) => {
+                Some(send((event.action.clone(), points.clone())))
             }
             _ => None,
         });

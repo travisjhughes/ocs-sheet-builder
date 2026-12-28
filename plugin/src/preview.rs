@@ -15,6 +15,7 @@ const INK: Colour = None;
 const FAINT: Colour = Some([128, 128, 128]);
 const MARK: Colour = Some([0, 122, 230]);
 const DANGER: Colour = Some([220, 60, 50]);
+const TARGET: Colour = Some([20, 150, 90]);
 /// The most items that the program takes.
 const MOST: usize = 4096;
 
@@ -25,6 +26,8 @@ pub struct Preview<'a> {
     pub selected: Option<u32>,
     /// The cell with a problem.
     pub problem: Option<u32>,
+    /// The cell that changes places with the marked one, if the user lets go now.
+    pub target: Option<u32>,
     /// Only the cells, larger.
     pub near: bool,
     /// What the sheet shows, when the form is filled in.
@@ -71,6 +74,11 @@ impl View {
 
     fn point(&self, (x, y): (f64, f64)) -> [f32; 2] {
         [(self.origin.0 + x * self.scale) as f32, (self.origin.1 - y * self.scale) as f32]
+    }
+
+    /// The place on the sheet of a point of the picture.
+    fn sheet(&self, [x, y]: [f32; 2]) -> (f64, f64) {
+        ((f64::from(x) - self.origin.0) / self.scale, (self.origin.1 - f64::from(y)) / self.scale)
     }
 }
 
@@ -197,17 +205,35 @@ impl Preview<'_> {
         }
     }
 
+    fn paper(&self) -> Rect {
+        let sheet = &self.design.sheet;
+        Rect { x: 0.0, y: 0.0, w: sheet.width.max(1e-6), h: sheet.height.max(1e-6) }
+    }
+
+    /// The part of the sheet that the picture shows, and all cells.
+    fn shown(&self) -> (Rect, Vec<(u32, Rect)>) {
+        match bare_cells(self.design) {
+            Some((area, cells)) if self.near => (area, cells),
+            Some((_, cells)) => (self.paper(), cells),
+            None => (self.paper(), Vec::new()),
+        }
+    }
+
+    /// The cell at a point of the picture of `size` pixels.
+    pub fn cell_at(&self, size: (f32, f32), at: [f32; 2]) -> Option<u32> {
+        let (part, cells) = self.shown();
+        let (x, y) = View::of(part, size).sheet(at);
+        let is_in = |own: &Rect| {
+            (own.x..=own.right()).contains(&x) && (own.y..=own.top()).contains(&y)
+        };
+        cells.iter().find(|(_, own)| is_in(own)).map(|(id, _)| *id)
+    }
+
     /// The picture in `size` pixels.
     pub fn items(&self, size: (f32, f32)) -> Vec<SketchItem> {
         let sheet = &self.design.sheet;
-        let paper =
-            Rect { x: 0.0, y: 0.0, w: sheet.width.max(1e-6), h: sheet.height.max(1e-6) };
-        let bare = bare_cells(self.design);
-        let part = match &bare {
-            Some((area, _)) if self.near => *area,
-            _ => paper,
-        };
-        let cells = bare.map_or(Vec::new(), |(_, cells)| cells);
+        let paper = self.paper();
+        let (part, cells) = self.shown();
         let mut pen = Pen { view: View::of(part, size), items: Vec::new() };
         // Near the cells its edges are far outside of the picture.
         if !self.near {
@@ -229,7 +255,7 @@ impl Preview<'_> {
         pen.items.truncate(MOST - 32);
         let mm = |own: &[f64; 4]| own.map(|size| sheet.units.of_mm(size));
         pen.frames(&self.frames.iter().map(mm).collect::<Vec<_>>());
-        for (id, color) in [(self.problem, DANGER), (self.selected, MARK)] {
+        for (id, color) in [(self.problem, DANGER), (self.selected, MARK), (self.target, TARGET)] {
             if let Some((_, rect)) = cells.iter().find(|(own, _)| Some(*own) == id) {
                 pen.rect(*rect, color, 3);
             }
@@ -254,6 +280,7 @@ mod tests {
             has_logo: false,
             selected,
             problem: None,
+            target: None,
             near,
             values: None,
             frames: Vec::new(),
@@ -311,6 +338,7 @@ mod tests {
             has_logo: false,
             selected: None,
             problem: None,
+            target: None,
             near: false,
             values: None,
             frames: two.clone(),
@@ -337,5 +365,39 @@ mod tests {
         };
         // Close by the values can be read.
         assert!(texts(true) > 5, "{}", texts(true));
+    }
+
+    /// On each paper, in each style, close by and far away.
+    #[test]
+    fn a_point_finds_its_cell() {
+        let styles = [Style::BottomStrip, Style::RightStrip, Style::CornerBlock];
+        for paper in catalog() {
+            for style in styles {
+                let design =
+                    Design::start("a".into(), Sheet::new(paper, Orientation::Landscape), style);
+                let Some((_, cells)) = bare_cells(&design) else { continue };
+                for near in [false, true] {
+                    let own = Preview {
+                        design: &design,
+                        has_logo: false,
+                        selected: None,
+                        problem: None,
+                        target: None,
+                        near,
+                        values: None,
+                        frames: Vec::new(),
+                    };
+                    let view = View::of(own.shown().0, SIZE);
+                    for (id, rect) in &cells {
+                        let middle = (rect.x + rect.w / 2.0, rect.y + rect.h / 2.0);
+                        let at = view.point(middle);
+                        assert_eq!(own.cell_at(SIZE, at), Some(*id), "{} {near}", paper.canonical);
+                    }
+                    for at in [[-1.0, 5.0], [SIZE.0 + 1.0, 5.0], [1.0, 1.0]] {
+                        assert_eq!(own.cell_at(SIZE, at), None, "{} {near}", paper.canonical);
+                    }
+                }
+            }
+        }
     }
 }

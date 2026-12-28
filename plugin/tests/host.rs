@@ -2205,3 +2205,39 @@ fn a_large_set() {
     });
     assert_eq!(scales.count(), sheets);
 }
+
+/// The program tells the plugin where the picture is clicked. The size of the
+/// picture is not part of what the window tells, so this looks for the cells.
+#[test]
+fn cells_change_places_in_the_picture() {
+    let Some(mut host) = Host::start() else { return };
+    host.run("TITLEBLOCK");
+    host.all(&["button=step_1", "button=corner_block", "button=step_2"]);
+    let mut found: Vec<(String, String)> = Vec::new();
+    for y in (10..400).step_by(15) {
+        for x in (10..600).step_by(40) {
+            let at = format!("{x},{y}");
+            host.all(&[&format!("picture={at}")]);
+            let cell = host.shown("cell");
+            if found.iter().all(|(own, _)| *own != cell) {
+                found.push((cell, at));
+            }
+        }
+    }
+    assert!(found.len() > 3, "{found:?}");
+    let (a, b) = (found[1].clone(), found[found.len() - 1].clone());
+    let drag = format!("picture={}>{}", a.1, b.1);
+    host.all(&[&drag]);
+    let name = |cell: &str| cell.split_once(". ").unwrap().1.to_string();
+    for (at, cell) in [(&b.1, &a.0), (&a.1, &b.0)] {
+        host.all(&[&format!("picture={at}")]);
+        assert_eq!(name(&host.shown("cell")), name(cell));
+    }
+    // A drop outside changes nothing.
+    host.all(&[&format!("picture={}>-9,-9", a.1), &format!("picture={}", a.1)]);
+    assert_eq!(name(&host.shown("cell")), name(&b.0));
+    // The other pages do not take it.
+    host.all(&["button=step_1"]);
+    assert_eq!(host.send(&drag)["code"], "invalid_value");
+    host.cancel();
+}
