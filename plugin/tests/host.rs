@@ -293,8 +293,10 @@ impl Host {
 
     /// The drawing as another program reads it.
     fn saved(&mut self) -> CadDocument {
-        let file = self.file("saved.dwg");
-        assert_eq!(self.act(json!({"op": "save", "path": file}))["ok"], true);
+        // The program keeps a file that is open for itself.
+        let file = self.file(&format!("saved-{}.dwg", self.requests));
+        let saved = self.act(json!({"op": "save", "path": file}));
+        assert_eq!(saved["ok"], true, "{saved}");
         DwgReader::from_file(&file).unwrap().read().unwrap()
     }
 
@@ -1936,4 +1938,230 @@ fn an_edit_does_not_read_the_drawing() {
     let (Some(off), Some(on)) = (time(false), time(true)) else { return };
     eprintln!("200 lines: {off:.2} s without the window, {on:.2} s with it");
     assert!(on < off * 1.2);
+}
+
+/// Plan Sheets asks for these in turn; empty keeps what it has. Returns the
+/// error at the end, or nothing.
+fn plan_sheets(host: &mut Host, first: &[Value], texts: &[&str]) -> String {
+    host.run("-LAYOUT S Model");
+    let texts = texts.iter().map(|text| match *text {
+        "" => json!({"kind": "enter"}),
+        text => json!({"kind": "text", "text": text}),
+    });
+    let mut all: Vec<_> = first.iter().cloned().chain(texts).collect();
+    let mut last = all.pop().unwrap();
+    host.steps("-PLANSHEETS", all);
+    last["op"] = json!("input");
+    let done = host.act(last);
+    host.settle();
+    done["error"].as_str().unwrap_or_default().to_string()
+}
+
+/// A set "Plan" of two sheets on A3, with the margins of a title block that is
+/// at the bottom.
+fn two_sheets(host: &mut Host) {
+    host.line([50_000.0, 15_000.0]);
+    let corners = [[0, 0, 0], [50_000, 15_000, 0]];
+    let corners = corners.map(|at| json!({"kind": "point", "point": at, "space": "wcs"}));
+    let error = plan_sheets(host, &corners, &["420,297", "1:75", "25,15,15,60", "20", "Plan"]);
+    assert_eq!(error, "");
+    assert_eq!(set_sheets(host).len(), 2, "{:?}", host.layouts());
+}
+
+fn change_set(host: &mut Host, paper: &str, scale: &str) {
+    assert_eq!(change_with_error(host, paper, scale), "");
+}
+
+fn change_with_error(host: &mut Host, paper: &str, scale: &str) -> String {
+    plan_sheets(host, &[], &["C", "Plan", paper, scale, "", ""])
+}
+
+/// The names of the sheets of set "Plan".
+fn set_sheets(host: &mut Host) -> Vec<String> {
+    let all = host.layouts();
+    let names = all.iter().filter_map(|own| own["name"].as_str());
+    names.filter(|name| name.starts_with("Plan ")).map(str::to_string).collect()
+}
+
+/// Picks title block `id` for the set, or another one than it has. The window
+/// of Plan Sheets does this, and a program without a screen has no window: the
+/// file gets what the window would store.
+fn pick_for_set(host: &mut Host, id: &str) {
+    use ocs_plugin_api::host::document::io::dwg::DwgWriter;
+    use ocs_plugin_api::host::document::xdata::XDataValue;
+    use ocs_plugin_api::host::document::EntityType;
+    let mut file = host.saved();
+    let marked: Vec<Handle> = file
+        .entities()
+        .filter(|own| matches!(own, EntityType::Viewport(_)))
+        .filter(|own| own.common().extended_data.get_record("OCS_PLANSHEETS").is_some())
+        .map(|own| own.common().handle)
+        .collect();
+    assert!(!marked.is_empty());
+    for handle in marked {
+        let own = file.get_entity_mut(handle).unwrap().common_mut();
+        let record = own.extended_data.get_record("OCS_PLANSHEETS").unwrap();
+        let mut values = record.values.clone();
+        // After the name and the scale of the set.
+        if matches!(values[2], XDataValue::String(_)) {
+            values.drain(2..4);
+        }
+        values.splice(2..2, [ID, id].map(|text| XDataValue::String(text.into())));
+        let mut record = record.clone();
+        record.values = values;
+        own.extended_data.remove_record("OCS_PLANSHEETS");
+        own.extended_data.add_record(record);
+    }
+    // Another name each time: a file that is open is not opened again.
+    let path = host.file(&format!("picked-{}.dwg", host.requests));
+    DwgWriter::write_to_file(&path, &file).unwrap();
+    let opened = host.act(json!({"op": "open", "path": path}));
+    assert_eq!(opened["ok"], true, "{opened}");
+    host.settle();
+}
+
+/// The title block on each sheet of the set, which has just one.
+fn on_the_set(host: &mut Host) -> Vec<Value> {
+    let sheets = set_sheets(host);
+    let all = host.query("Insert");
+    // The key plan of a sheet is a block too.
+    let all: Vec<_> = all.iter().filter(|own| !own["attributes"]["SHEET"].is_null()).collect();
+    assert_eq!(all.len(), sheets.len(), "{sheets:?}: {all:?}");
+    sheets.iter().map(|name| host.insert(name)).collect()
+}
+
+#[test]
+fn plan_sheets_come_with_a_title_block() {
+    let Some(mut host) = Host::start_with(true) else { return };
+    host.build("Company", &[]);
+    two_sheets(&mut host);
+    pick_for_set(&mut host, "Company");
+    change_set(&mut host, "", "1:40");
+    let sheets = set_sheets(&mut host);
+    assert!(sheets.len() >= 4, "{sheets:?}");
+    // Those that were there and the new ones have the same.
+    for (own, sheet) in on_the_set(&mut host).iter().zip(&sheets) {
+        let at = |axis: &str| own["properties"].pointer(&format!("/insert_point/{axis}")).unwrap().as_f64().unwrap();
+        assert!(at("x").abs() < 1e-6 && at("y").abs() < 1e-6, "{sheet}: {own}");
+        assert_eq!(own["attributes"]["SCALE"], "1:40", "{sheet}");
+        assert_eq!(host.views(sheet).len(), 1, "{sheet}: no view of the program");
+    }
+    let window = host.window();
+    assert!(window.is_null(), "{}", window["values"]);
+}
+
+#[test]
+fn one_undo_removes_the_sheets_and_their_title_blocks() {
+    let Some(mut host) = Host::start() else { return };
+    host.build("Company", &[]);
+    two_sheets(&mut host);
+    pick_for_set(&mut host, "Company");
+    let before = host.total();
+    change_set(&mut host, "", "1:40");
+    let after = host.total();
+    assert!(on_the_set(&mut host).len() >= 4);
+    host.undo();
+    assert_eq!(set_sheets(&mut host).len(), 2);
+    assert_eq!(host.total(), before);
+    assert_eq!(host.act(json!({"op": "redo"}))["ok"], true);
+    host.settle();
+    assert_eq!(host.total(), after);
+    on_the_set(&mut host);
+}
+
+#[test]
+fn another_title_block_takes_the_place_of_the_old_one() {
+    let Some(mut host) = Host::start() else { return };
+    host.build("Company", &[]);
+    host.build("Other", &["button=step_1", "button=corner_block"]);
+    two_sheets(&mut host);
+    pick_for_set(&mut host, "Company");
+    change_set(&mut host, "", "");
+    let first = host.insert("Plan 01");
+    let drawn = first["attributes"].as_object().unwrap().keys().any(|own| own == "DRAWN");
+    assert!(drawn, "{first}");
+    host.run("TITLEBLOCKPLACE");
+    host.all(&["block=Company", "sheet=Plan 01", "value_DRAWN=TH", "submit"]);
+    assert!(host.window().is_null(), "{}", host.window()["values"]);
+    assert_eq!(host.value("Plan 01", "DRAWN"), "TH");
+    pick_for_set(&mut host, "Other");
+    change_set(&mut host, "", "");
+    for own in on_the_set(&mut host) {
+        assert_eq!(own["properties"]["block_name"], "Other", "{own}");
+    }
+    assert_eq!(host.value("Plan 01", "DRAWN"), "TH");
+}
+
+#[test]
+fn a_title_block_the_user_moved_stays() {
+    let Some(mut host) = Host::start() else { return };
+    host.build("Company", &[]);
+    host.build("Other", &["button=step_1", "button=corner_block"]);
+    two_sheets(&mut host);
+    pick_for_set(&mut host, "Company");
+    change_set(&mut host, "", "");
+    let own = host.insert("Plan 01")["handle"].clone();
+    host.set(&own, &[("/insert_point/x", json!(3.0))]);
+    pick_for_set(&mut host, "Other");
+    change_set(&mut host, "", "");
+    let blocks: Vec<_> =
+        on_the_set(&mut host).iter().map(|own| own["properties"]["block_name"].clone()).collect();
+    assert_eq!(blocks, ["Company", "Other"]);
+}
+
+#[test]
+fn a_new_paper_takes_its_own_title_block() {
+    let Some(mut host) = Host::start() else { return };
+    host.build("Company", &[]);
+    host.build("Small", &["paper=ISO A4 (210 × 297 mm)"]);
+    two_sheets(&mut host);
+    pick_for_set(&mut host, "Company");
+    change_set(&mut host, "", "");
+    // The one of the set does not fit the new paper, and stays where it is.
+    let error = change_with_error(&mut host, "297,210", "");
+    assert!(error.contains("does not have the paper size of sheet \"Plan 0"), "{error}");
+    assert_eq!(host.insert("Plan 01")["properties"]["block_name"], "Company");
+    pick_for_set(&mut host, "Small");
+    change_set(&mut host, "", "");
+    for own in on_the_set(&mut host) {
+        assert_eq!(own["properties"]["block_name"], "Small", "{own}");
+    }
+}
+
+#[test]
+fn a_title_block_of_the_library_comes_into_the_drawing_once() {
+    let Some(mut host) = Host::start() else { return };
+    let folder = host.file("Büro 1");
+    std::fs::create_dir(&folder).unwrap();
+    host.run("TITLEBLOCK");
+    host.all(&["button=step_4", "name=Büro", "to_drawing=0", "to_library=1"]);
+    host.all(&[&format!("folder={}", folder.display()), "submit"]);
+    assert!(host.window().is_null(), "{}", host.window()["values"]);
+    two_sheets(&mut host);
+    pick_for_set(&mut host, "Büro");
+    change_set(&mut host, "", "1:40");
+    assert!(on_the_set(&mut host).len() >= 4);
+    // The set knows it by the same name when the drawing has it.
+    std::fs::remove_file(folder.join("Büro.dwg")).unwrap();
+    change_set(&mut host, "", "1:30");
+    on_the_set(&mut host);
+    let blocks = host.saved().block_records.iter().filter(|own| own.name.contains("Büro")).count();
+    assert_eq!(blocks, 1);
+}
+
+#[test]
+fn a_locked_layer_keeps_the_sheets() {
+    let Some(mut host) = Host::start() else { return };
+    host.build("Company", &[]);
+    two_sheets(&mut host);
+    pick_for_set(&mut host, "Company");
+    host.run("-LAYER LOCK TITLEBLOCK ");
+    let error = change_with_error(&mut host, "", "1:40");
+    assert!(error.contains("Unlock and thaw layer \"TITLEBLOCK\""), "{error}");
+    assert!(set_sheets(&mut host).len() >= 4);
+    let all = host.query("Insert");
+    assert!(all.iter().all(|own| own["attributes"]["SHEET"].is_null()), "{all:?}");
+    // One undo takes the change back, and nothing before it.
+    host.undo();
+    assert_eq!(set_sheets(&mut host).len(), 2);
 }

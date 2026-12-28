@@ -21,6 +21,7 @@ mod picture;
 mod place;
 mod preview;
 mod settings;
+mod sheets;
 mod strip;
 mod title_block;
 mod wizard;
@@ -139,6 +140,7 @@ struct TitleBlocks {
     waiting: commands::Waiting,
     follower: Mutex<follow::Follower>,
     newcomers: Mutex<newcomer::Newcomers>,
+    files: library::Cache,
 }
 
 /// Looks at the layouts of the drawing in front, and tells for which one the
@@ -164,6 +166,30 @@ impl BuiltinPlugin for TitleBlocks {
             look(&mut self.newcomers.lock().unwrap_or_else(PoisonError::into_inner), host);
         }
         ours
+    }
+    fn declarations(&self) -> Option<&'static str> {
+        Some(r#"{ "sheet_setup": true }"#)
+    }
+    fn sheet_setups(
+        &mut self,
+        host: &mut dyn HostApi,
+        request: &serde_json::Value,
+    ) -> Result<serde_json::Value, String> {
+        let folder = settings::library();
+        sheets::setups(host.document(), folder.as_deref(), &mut self.files, request)
+    }
+    fn on_sheets_made(
+        &mut self,
+        host: &mut dyn HostApi,
+        request: &serde_json::Value,
+    ) -> Result<(), String> {
+        let folder = settings::library();
+        let lines = sheets::draw(host, folder.as_deref(), &mut self.files, request);
+        self.follower.get_mut().unwrap_or_else(PoisonError::into_inner).look(host);
+        // These layouts have what they need.
+        look(self.newcomers.get_mut().unwrap_or_else(PoisonError::into_inner), host);
+        lines?.iter().for_each(|line| host.push_info(line));
+        Ok(())
     }
     fn on_notification_with_host(
         &mut self,

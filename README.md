@@ -12,7 +12,7 @@ A plugin for [Open CAD Studio](https://github.com/HakanSeven12/OpenCADStudio). I
 2. Enter `travisjhughes/ocs-sheet-builder` and install it.
 3. Restart the program if it asks for it.
 
-The plugin has a ribbon tab of its own, **Sheet Builder**. It needs a version of Open CAD Studio after 2026.52 (plugin API 107), on Windows (x86-64), macOS (Apple silicon) or Linux (x86-64). The web version of the program has no plugins.
+The plugin has a ribbon tab of its own, **Sheet Builder**. It needs a version of Open CAD Studio with plugin API 108, on Windows (x86-64), macOS (Apple silicon) or Linux (x86-64). The web version of the program has no plugins.
 
 ## Commands
 
@@ -72,6 +72,12 @@ One viewport that reaches out of the free space is made to fit. It keeps a scale
 OCS gives a new layout a page in millimetres, also in a drawing in inches. While nothing else is on it, the title block brings its page and the units of the drawing. Any other layout keeps its units, and the title block shows the scale that is true on the paper.
 
 On a sheet that has a title block, the new one takes its place. Values with the same short name stay. When other values would go, the window lists them and asks first.
+
+## Title blocks for Plan Sheets
+
+`PLANSHEETS` of Open CAD Studio lays a large plan over several sheets. Its window has a list **Title block** with the title blocks of this plugin that fit the paper: those of the drawing and those of the library. Pick one, and the window sets the margins so that the views stay in its free space. **Create** makes the sheets with the title block on them, and one UNDO takes back both.
+
+When you change the set, new sheets get the title block too. Another title block takes the place of the old one, and values with the same short name stay. A title block that you moved, turned or scaled on a sheet stays as it is, and the command line names the sheet.
 
 ## Change it later
 

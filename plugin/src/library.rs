@@ -1,6 +1,8 @@
 //! The library: a folder of drawings with one title block each.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use crate::document::fields::NewField;
 use crate::document::io::dwg::{DwgReader, DwgWriter};
@@ -61,6 +63,26 @@ pub fn read(folder: &Path, name: &str) -> Result<Block, String> {
             Err(tf!("\"{}\" was made with a newer version of the program.", name))
         }
         Some(Err(_)) | None => Err(tf!("\"{}\" was not made with the title block wizard.", name)),
+    }
+}
+
+/// The time of the last change and the size of a file.
+type Stamp = (Option<SystemTime>, u64);
+
+/// The files that were read. A file that did not change is not read again.
+#[derive(Default)]
+pub struct Cache(HashMap<PathBuf, (Stamp, Result<Block, String>)>);
+
+impl Cache {
+    /// The same as [`read`].
+    pub fn read(&mut self, folder: &Path, name: &str) -> Result<&Block, String> {
+        let file = path(folder, name);
+        let stamp = std::fs::metadata(&file).map(|own| (own.modified().ok(), own.len()));
+        let stamp = stamp.unwrap_or_default();
+        if self.0.get(&file).is_none_or(|own| own.0 != stamp) {
+            self.0.insert(file.clone(), (stamp, read(folder, name)));
+        }
+        self.0[&file].1.as_ref().map_err(String::clone)
     }
 }
 

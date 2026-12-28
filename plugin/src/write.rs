@@ -116,12 +116,16 @@ struct Space {
     size: (f64, f64),
 }
 
+/// The gap between a title block and the viewports in its free space.
+pub fn gap([left, bottom, right, top]: [f64; 4]) -> f64 {
+    5.0_f64.min((right - left).min(top - bottom) * 0.1)
+}
+
 impl Space {
     /// In `free`, given in millimetres from the `corner` of the paper as left,
     /// bottom, right and top, with a gap around it.
     fn new([left, bottom, right, top]: [f64; 4], corner: (f64, f64), unit: f64) -> Self {
-        let (w, h) = (right - left, top - bottom);
-        let gap = 5.0_f64.min(w.min(h) * 0.1);
+        let gap = gap([left, bottom, right, top]);
         Self::exact([left + gap, bottom + gap, right - gap, top - gap], corner, unit)
     }
 
@@ -133,6 +137,28 @@ impl Space {
             size: ((right - left) * unit, (top - bottom) * unit),
         }
     }
+}
+
+/// The title block `name` of `design` at the corner of the paper of `page`.
+fn reference(name: &str, design: &Design, page: &crate::document::objects::Layout) -> Insert {
+    let (x, y) = page::paper_corner(page);
+    let mut own = Insert::new(name, Vector3::new(x, y, 0.0));
+    own.common.layer = LAYER.to_string();
+    // The block is in the units of the design, and the page keeps its own.
+    let scale = design.sheet.units.to_mm(1.0) * page::units_in_mm(page);
+    own.set_scale_unchecked(scale, scale, scale);
+    own
+}
+
+/// Those of `values` that somebody types in `parts`.
+fn typed(parts: &Layout, values: &Values) -> Vec<(String, String)> {
+    let own = parts.values.iter().filter(|value| value.source.is_typed());
+    own.filter_map(|value| {
+        let tag = value.tag.to_uppercase();
+        let own = values.get(&tag)?.clone();
+        Some((tag, own))
+    })
+    .collect()
 }
 
 impl Writer<'_> {
@@ -641,29 +667,14 @@ impl Writer<'_> {
         self.remove(sheets.iter().map(|sheet| sheet.insert).collect())?;
 
         let own = page::layout(self.document(), tab).ok_or_else(|| no_layout(tab))?;
-        let (record, unit) = (own.block_record, page::units_in_mm(own));
-        let (x, y) = page::paper_corner(own);
-        self.ensure_layer()?;
+        let record = own.block_record;
         let block = spelled(self.document(), name).unwrap_or_else(|| name.to_string());
-        let mut entity = Insert::new(&block, Vector3::new(x, y, 0.0));
-        entity.common.layer = LAYER.to_string();
-        // The block is in the units of the design, and the page keeps its own.
-        let scale = design.sheet.units.to_mm(1.0) * unit;
-        entity.set_scale_unchecked(scale, scale, scale);
+        let entity = reference(&block, design, own);
+        self.ensure_layer()?;
         let handle = self.add(EntityType::Insert(entity))?;
         self.check_owner(handle, record, tab)?;
         self.sync(&block)?;
-        let typed: Vec<(String, String)> = new
-            .values
-            .iter()
-            .filter(|value| value.source.is_typed())
-            .filter_map(|value| {
-                let tag = value.tag.to_uppercase();
-                let own = values.get(&tag)?.clone();
-                Some((tag, own))
-            })
-            .collect();
-        self.set_values(handle, &typed)?;
+        self.set_values(handle, &typed(&new, &values))?;
         Ok(handle)
     }
 
@@ -994,6 +1005,130 @@ pub fn place(host: &mut dyn HostApi, request: &PlaceRequest) -> Result<Vec<Strin
         None => tf!("Sheet \"{}\" is set up.", request.layout),
     });
     Ok(lines)
+}
+
+/// Whether somebody moved, turned or scaled the title block `sheet` of `page`.
+fn is_moved(
+    document: &Document,
+    sheet: &TitleSheet,
+    page: &crate::document::objects::Layout,
+) -> bool {
+    let Some(own) = insert(document, sheet.insert) else { return false };
+    let design = block::design_of(document.entities_in_block(&sheet.block));
+    // Without its design only the place tells.
+    let right = design.and_then(|own| own.ok()).map(|design| reference(&sheet.block, &design, page));
+    let (x, y) = page::paper_corner(page);
+    let far = 0.1 * page::units_in_mm(page);
+    let scales = |own: &Insert| [own.x_scale(), own.y_scale()];
+    (own.insert_point.x - x).abs() > far
+        || (own.insert_point.y - y).abs() > far
+        || own.rotation.abs() > 1e-6
+        || right.is_some_and(|right| {
+            let pairs = scales(own).into_iter().zip(scales(&right));
+            pairs.into_iter().any(|(own, right)| (own - right).abs() > 1e-4 * right.abs())
+        })
+}
+
+/// The title blocks that [`on_sheets`] draws.
+struct Batch<'a> {
+    name: &'a str,
+    design: &'a Design,
+    parts: Layout,
+    /// The layouts of the set.
+    tabs: &'a [String],
+    /// Each new one with its values.
+    new: Vec<(Insert, Values)>,
+    /// Those that go.
+    old: Vec<Handle>,
+}
+
+/// Draws the title block `name` of `design` on the layouts `tabs`, which Plan
+/// Sheets made. `file` is the one of the library when the drawing does not have
+/// it yet. The program holds the undo step, so what fails is removed here.
+/// Returns what to tell.
+pub fn on_sheets(
+    host: &mut dyn HostApi,
+    name: &str,
+    design: &Design,
+    file: Option<&drawing::Block>,
+    tabs: &[String],
+) -> Result<Vec<String>> {
+    ready(host)?;
+    let parts = layout(design).map_err(|error| error.message())?;
+    let document = host.document();
+    let (there, _) = drawing::title_sheets(document);
+    let name = &spelled(document, name).unwrap_or_else(|| name.to_string());
+    let mut lines = Vec::new();
+    let mut batch = Batch { name, design, parts, tabs, new: Vec::new(), old: Vec::new() };
+    for tab in tabs {
+        let page = page::layout(document, tab).ok_or_else(|| no_layout(tab))?;
+        if !page::page_mm(page).is_some_and(|size| crate::sheets::fits(design, size)) {
+            return Err(tf!("Title block \"{}\" does not have the paper size of sheet \"{}\".", name, tab));
+        }
+        let own: Vec<_> = there.iter().filter(|sheet| sheet.layout == *tab).collect();
+        if own.iter().any(|sheet| is_moved(document, sheet, page)) {
+            lines.push(tf!("Sheet \"{}\" keeps the title block that was moved or scaled there.", tab));
+            continue;
+        }
+        if own.len() == 1 && same_block(&own[0].block, name) {
+            continue;
+        }
+        let mut values = Values::new();
+        for sheet in own {
+            if let Some(old) = drawing::parts(document, &sheet.block) {
+                values.extend(carry(&old, &batch.parts, &sheet.values).0);
+            }
+            batch.old.push(sheet.insert);
+        }
+        let mut entity = reference(name, design, page);
+        entity.common.owner_handle = page.block_record;
+        batch.new.push((entity, values));
+    }
+    let known = document.block_records.get(name).is_some();
+    let mut writer = Writer { host, wrote: false, widths: HashMap::new() };
+    let mut added = Vec::new();
+    if let Err(error) = writer.draw(batch, file, &mut added) {
+        writer.host.remove_entities(added);
+        if !known {
+            let _ = writer.host.table_operation(Op::BlockDelete { name: name.clone() });
+        }
+        return Err(error);
+    }
+    // The title blocks are right without this.
+    lines.extend(writer.fit().unwrap_or_else(|error| vec![error]));
+    Ok(lines)
+}
+
+impl Writer<'_> {
+    fn draw(
+        &mut self,
+        batch: Batch,
+        file: Option<&drawing::Block>,
+        added: &mut Vec<Handle>,
+    ) -> Result<()> {
+        if let Some(file) = file {
+            self.write_block(batch.name, batch.design, file.logo.as_ref())?;
+        }
+        self.ensure_layer()?;
+        let (new, values): (Vec<_>, Vec<_>) = batch.new.into_iter().unzip();
+        if !new.is_empty() {
+            let made = self.host.add_entities(new.into_iter().map(EntityType::Insert).collect());
+            added.extend(made.iter().filter(|own| !own.is_null()));
+            if added.len() < values.len() {
+                return Err(refused(t!("an object cannot be added")));
+            }
+            // Once for all: it goes through every title block of this name.
+            self.sync(batch.name)?;
+        }
+        for (handle, values) in added.iter().zip(&values) {
+            self.set_values(*handle, &typed(&batch.parts, values))?;
+        }
+        let (mut sheets, _) = drawing::title_sheets(self.document());
+        sheets.retain(|own| same_block(&own.block, batch.name) && batch.tabs.contains(&own.layout));
+        self.show_scales(&sheets)?;
+        // Last: until here all can go back.
+        self.remove(batch.old)
+    }
 }
 
 /// Writes shared values and the values of sheets.
