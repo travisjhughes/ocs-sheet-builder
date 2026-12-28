@@ -11,6 +11,8 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::document::Document;
+use crate::drawing::name_problem;
+use crate::follow::has_design;
 use crate::library::{self, Cache};
 use crate::title_block::block::{self, same_block};
 use crate::title_block::layout::layout;
@@ -67,31 +69,51 @@ fn is_taken(document: &Document, name: &str) -> bool {
     document.block_records.iter().any(|own| same_block(&own.name, name))
 }
 
+/// The entry of a title block, when it fits `paper`.
+fn entry(name: &str, design: &Design, paper: (f64, f64)) -> Option<Value> {
+    let margins = margins(design).filter(|_| fits(design, paper))?;
+    Some(json!({ "id": name, "label": name, "margins": margins }))
+}
+
+/// The title blocks of the library `folder` for `paper`, by name.
+fn of_library(folder: &Path, files: &mut Cache, paper: (f64, f64)) -> Vec<(String, Value)> {
+    let mut found = Vec::new();
+    // Somebody can give a file a name that no block can have.
+    for name in library::files(folder).into_iter().filter(|own| name_problem(own).is_none()) {
+        // A damaged file is told in the window that picks files.
+        let own = files.read(folder, &name).ok();
+        if let Some(own) = own.and_then(|own| entry(&name, &own.design, paper)) {
+            found.push((name, own));
+        }
+    }
+    found
+}
+
+/// Those of the drawing for `paper`, and then those of the library `files`.
+fn all(document: &Document, files: Vec<(String, Value)>, paper: (f64, f64)) -> Vec<Value> {
+    let own = block::designs(document).into_iter();
+    let own = own.filter_map(|(name, design)| entry(&name, &design.ok()?, paper));
+    // The drawing takes only one block of a name, and has its own.
+    let files = files.into_iter().filter(|(name, _)| !is_taken(document, name));
+    own.chain(files.map(|(_, entry)| entry)).collect()
+}
+
 /// The title blocks of the drawing and of the library `folder` for the paper of
 /// `request`.
 pub fn setups(
-    document: &Document,
+    host: &mut dyn HostApi,
     folder: Option<&Path>,
     files: &mut Cache,
     request: &Value,
 ) -> Result<Value, String> {
     let Paper { width, height } = Asked::deserialize(request).map_err(|e| e.to_string())?.paper;
-    let entry = |name: &str, design: &Design| {
-        let margins = margins(design).filter(|_| fits(design, (width, height)))?;
-        Some(json!({ "id": name, "label": name, "margins": margins }))
-    };
-    let own = block::designs(document).into_iter();
-    let mut found: Vec<Value> =
-        own.filter_map(|(name, design)| entry(&name, &design.ok()?)).collect();
-    if let Some(folder) = folder {
-        // The drawing takes only one block of a name, and has its own.
-        for name in library::files(folder).iter().filter(|name| !is_taken(document, name)) {
-            // A damaged file is told in the window that picks files.
-            let own = files.read(folder, name).ok();
-            found.extend(own.and_then(|own| entry(name, &own.design)));
-        }
+    let paper = (width, height);
+    let files = folder.map_or(Vec::new(), |own| of_library(own, files, paper));
+    // To read the drawing copies all of it.
+    if files.is_empty() && !has_design(host)? {
+        return Ok(Value::Array(Vec::new()));
     }
-    Ok(Value::Array(found))
+    Ok(Value::Array(all(host.document(), files, paper)))
 }
 
 /// Draws the picked title block on the sheets of `request`, and returns what to
@@ -141,9 +163,7 @@ mod tests {
     }
 
     fn ask(document: &Document, folder: &Path, files: &mut Cache, size: (f64, f64)) -> Vec<Value> {
-        let request = json!({"paper": {"width": size.0, "height": size.1}});
-        let own = setups(document, Some(folder), files, &request).unwrap();
-        own.as_array().unwrap().clone()
+        all(document, of_library(folder, files, size), size)
     }
 
     fn names(found: &[Value]) -> Vec<&str> {
@@ -222,9 +242,16 @@ mod tests {
         assert_eq!(ask(&drawing, folder.path(), &mut files, (297.0, 210.0)).len(), 1);
     }
 
+    /// The files of a folder can have names that no block can have.
     #[test]
-    fn a_question_without_a_paper_is_an_error() {
-        let own = setups(&Document::new(), None, &mut Cache::default(), &json!({}));
-        assert!(own.is_err());
+    fn a_file_with_a_name_for_no_block_is_left_out() {
+        let folder = tempfile::tempdir().unwrap();
+        save(folder.path(), "one", &design("A3", Orientation::Landscape));
+        for name in ["A3; new", "A3=new", "A3, new"] {
+            let copy = folder.path().join(format!("{name}.dwg"));
+            std::fs::copy(folder.path().join("one.dwg"), copy).unwrap();
+        }
+        let found = ask(&Document::new(), folder.path(), &mut Cache::default(), (420.0, 297.0));
+        assert_eq!(names(&found), ["one"]);
     }
 }

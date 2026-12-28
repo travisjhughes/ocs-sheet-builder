@@ -50,7 +50,7 @@ type Changes = Vec<(Handle, Vec<(String, String)>)>;
 
 /// Whether the drawing has a title block. An error means that the program
 /// does not answer now.
-fn has_design(host: &mut dyn HostApi) -> Result<bool, String> {
+pub fn has_design(host: &mut dyn HostApi) -> Result<bool, String> {
     let query = format!("{{\"xdata_app\":\"{APP}\",\"limit\":1}}");
     host.query_entities(&query).map(|page| page.count > 0)
 }

@@ -375,13 +375,18 @@ impl Writer<'_> {
         } else if let Some(border) = entities.next() {
             // A block needs an object of the drawing to begin with.
             let border = self.add(border)?;
-            self.table(Op::BlockCreate {
+            let made = self.table(Op::BlockCreate {
                 name: name.clone(),
                 entities: vec![border],
                 base_point: [0.0; 3],
                 erase_originals: true,
                 description: None,
-            })?;
+            });
+            if let Err(error) = made {
+                // It is still in the drawing itself.
+                self.host.remove_entities(vec![border]);
+                return Err(error);
+            }
         }
         let mut definitions = Vec::new();
         for entity in entities {
@@ -474,10 +479,18 @@ impl Writer<'_> {
 
     /// Writes `values` on the title block `handle`. They are plain text.
     fn set_values(&mut self, handle: Handle, values: &[(String, String)]) -> Result<()> {
+        self.set_all_values(&[(handle, values.to_vec())])
+    }
+
+    /// The same for many title blocks at once: after each change the program
+    /// copies all of the drawing for the next question.
+    fn set_all_values(&mut self, all: &[(Handle, Vec<(String, String)>)]) -> Result<()> {
         let document = self.document();
-        let Some(own) = insert(document, handle) else { return Ok(()) };
         let (mut changed, mut plain) = (Vec::new(), Vec::new());
-        for attribute in &own.attributes {
+        let own = all.iter().filter_map(|(handle, values)| Some((insert(document, *handle)?, values)));
+        for (attribute, values) in
+            own.flat_map(|(own, values)| own.attributes.iter().map(move |one| (one, values)))
+        {
             let new = values.iter().find(|(tag, _)| tag.eq_ignore_ascii_case(&attribute.tag));
             let Some((_, value)) = new else { continue };
             let mut next = attribute.clone();
@@ -494,13 +507,18 @@ impl Writer<'_> {
 
     /// Makes the title blocks of `sheets` show the scale of the viewports there.
     pub fn show_scales(&mut self, sheets: &[TitleSheet]) -> Result<()> {
+        let document = self.document();
+        let mut tags: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        let mut all = Vec::new();
         for sheet in sheets {
-            let own = parts(self.document(), &sheet.block);
-            let (Some(own), Some(scale)) = (own, &sheet.scale) else { continue };
-            let values: Vec<_> = scale_tags(&own).map(|tag| (tag, scale.clone())).collect();
-            self.set_values(sheet.insert, &values)?;
+            let Some(scale) = &sheet.scale else { continue };
+            let own = tags.entry(sheet.block.to_lowercase()).or_insert_with(|| {
+                parts(document, &sheet.block).map_or(Vec::new(), |own| scale_tags(&own).collect())
+            });
+            let values = own.iter().map(|tag| (tag.clone(), scale.clone())).collect();
+            all.push((sheet.insert, values));
         }
-        Ok(())
+        self.set_all_values(&all)
     }
 
     /// Makes the values on the layouts narrower where their cells ask for it,
@@ -1120,9 +1138,8 @@ impl Writer<'_> {
             // Once for all: it goes through every title block of this name.
             self.sync(batch.name)?;
         }
-        for (handle, values) in added.iter().zip(&values) {
-            self.set_values(*handle, &typed(&batch.parts, values))?;
-        }
+        let values = values.iter().map(|own| typed(&batch.parts, own));
+        self.set_all_values(&added.iter().copied().zip(values).collect::<Vec<_>>())?;
         let (mut sheets, _) = drawing::title_sheets(self.document());
         sheets.retain(|own| same_block(&own.block, batch.name) && batch.tabs.contains(&own.layout));
         self.show_scales(&sheets)?;

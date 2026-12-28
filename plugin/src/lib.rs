@@ -176,7 +176,7 @@ impl BuiltinPlugin for TitleBlocks {
         request: &serde_json::Value,
     ) -> Result<serde_json::Value, String> {
         let folder = settings::library();
-        sheets::setups(host.document(), folder.as_deref(), &mut self.files, request)
+        sheets::setups(host, folder.as_deref(), &mut self.files, request)
     }
     fn on_sheets_made(
         &mut self,

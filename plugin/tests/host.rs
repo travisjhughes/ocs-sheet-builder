@@ -2165,3 +2165,43 @@ fn a_locked_layer_keeps_the_sheets() {
     host.undo();
     assert_eq!(set_sheets(&mut host).len(), 2);
 }
+
+/// Somebody renamed the file in the library to what no block can have.
+#[test]
+fn a_block_that_cannot_be_made_leaves_nothing_in_the_model() {
+    let Some(mut host) = Host::start() else { return };
+    let folder = host.file("Library 1");
+    std::fs::create_dir(&folder).unwrap();
+    host.run("TITLEBLOCK");
+    host.all(&["button=step_4", "name=Office", "to_drawing=0", "to_library=1"]);
+    host.all(&[&format!("folder={}", folder.display()), "submit"]);
+    std::fs::rename(folder.join("Office.dwg"), folder.join("Office; new.dwg")).unwrap();
+    two_sheets(&mut host);
+    pick_for_set(&mut host, "Office; new");
+    let before = host.total();
+    let error = change_with_error(&mut host, "", "");
+    assert!(error.contains("could not add the title blocks"), "{error}");
+    assert_eq!(host.total(), before);
+}
+
+/// How long a large set takes: `cargo test --test host -- --ignored a_large_set`.
+#[test]
+#[ignore = "a measurement"]
+fn a_large_set() {
+    let Some(mut host) = Host::start() else { return };
+    host.build("Company", &[]);
+    two_sheets(&mut host);
+    pick_for_set(&mut host, "Company");
+    let start = Instant::now();
+    change_set(&mut host, "", "1:5");
+    let sheets = set_sheets(&mut host).len();
+    println!("{sheets} sheets with title blocks: {:?}", start.elapsed());
+    // One answer of the program does not hold them all.
+    let file = host.saved();
+    let scales = file.entities().filter(|own| {
+        use ocs_plugin_api::host::document::EntityType::Insert;
+        let Insert(own) = own else { return false };
+        own.attributes.iter().any(|own| own.tag == "SCALE" && own.get_value() == "1:5")
+    });
+    assert_eq!(scales.count(), sheets);
+}
