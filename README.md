@@ -12,7 +12,7 @@ A plugin for [Open CAD Studio](https://github.com/HakanSeven12/OpenCADStudio). I
 2. Enter `travisjhughes/ocs-sheet-builder` and install it.
 3. Restart the program if it asks for it.
 
-The plugin has a ribbon tab of its own, **Sheet Builder**. It needs a version of Open CAD Studio with plugin API 109, on Windows (x86-64), macOS (Apple silicon) or Linux (x86-64). The web version of the program has no plugins.
+The plugin has a ribbon tab of its own, **Sheet Builder**. It needs a version of Open CAD Studio with plugin API 114, on Windows (x86-64), macOS (Apple silicon) or Linux (x86-64). The web version of the program has no plugins.
 
 ## Commands
 

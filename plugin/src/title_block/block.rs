@@ -174,7 +174,7 @@ fn definition(label: &Label, tag: &str, prompt: &str, typed: bool, style: &str) 
     own.flags.preset = !typed;
     own.flags.locked_position = true;
     own.lock_position = true;
-    EntityType::AttributeDefinition(own)
+    EntityType::AttributeDefinition(Box::new(own))
 }
 
 /// The text style of `design` that `document` has.
@@ -235,7 +235,7 @@ pub fn entities(
             Align::Center => TextHorizontalAlignment::Center,
             Align::Right => TextHorizontalAlignment::Right,
         };
-        EntityType::Text(text)
+        EntityType::Text(Box::new(text))
     }));
     entities.extend(layout.values.iter().map(|value| {
         let typed = value.source.is_typed() && !value.revision;

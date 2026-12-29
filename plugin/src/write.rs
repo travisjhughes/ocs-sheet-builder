@@ -99,7 +99,7 @@ fn insert(document: &Document, handle: Handle) -> Option<&Insert> {
 /// The references to block `name`, also those on no layout.
 fn references<'a>(document: &'a Document, name: &'a str) -> impl Iterator<Item = &'a Insert> {
     document.entities().filter_map(move |entity| match entity {
-        EntityType::Insert(own) if same_block(&own.block_name, name) => Some(own),
+        EntityType::Insert(own) if same_block(&own.block_name, name) => Some(&**own),
         _ => None,
     })
 }
@@ -235,7 +235,7 @@ impl Writer<'_> {
             own.alignment_point = Some(Vector3::ZERO);
             own.horizontal_alignment = TextHorizontalAlignment::Right;
             own.common.layer = LAYER.to_string();
-            EntityType::Text(own)
+            EntityType::Text(Box::new(own))
         });
         // Added and removed in one undo step, they leave nothing.
         let made = self.host.add_entities(probes.collect());
@@ -442,7 +442,7 @@ impl Writer<'_> {
         for mut own in attributes {
             own.common.handle = Handle::NULL;
             own.common.xdictionary_handle = None;
-            self.add(EntityType::AttributeEntity(own))?;
+            self.add(EntityType::AttributeEntity(Box::new(own)))?;
         }
         Ok(())
     }
@@ -469,7 +469,7 @@ impl Writer<'_> {
             if typed.contains(to) && has_field(document, own) {
                 plain.push(next);
             } else if next.tag != own.tag {
-                renamed.push(EntityType::AttributeEntity(next));
+                renamed.push(EntityType::AttributeEntity(Box::new(next)));
             }
         }
         self.remove(gone)?;
@@ -498,7 +498,7 @@ impl Writer<'_> {
             if has_field(document, attribute) {
                 plain.push(next);
             } else if attribute.get_value() != value {
-                changed.push(EntityType::AttributeEntity(next));
+                changed.push(EntityType::AttributeEntity(Box::new(next)));
             }
         }
         self.update(changed)?;
@@ -556,7 +556,7 @@ impl Writer<'_> {
             let factor = factor.max(NARROWEST);
             if (own.width_factor - factor).abs() > 1e-9 {
                 own.width_factor = factor;
-                changed.push(EntityType::AttributeEntity(own));
+                changed.push(EntityType::AttributeEntity(Box::new(own)));
             }
         }
         self.update(changed)?;
@@ -689,7 +689,7 @@ impl Writer<'_> {
         let block = spelled(self.document(), name).unwrap_or_else(|| name.to_string());
         let entity = reference(&block, design, own);
         self.ensure_layer()?;
-        let handle = self.add(EntityType::Insert(entity))?;
+        let handle = self.add(EntityType::Insert(Box::new(entity)))?;
         self.check_owner(handle, record, tab)?;
         self.sync(&block)?;
         self.set_values(handle, &typed(&new, &values))?;
@@ -925,7 +925,7 @@ pub fn barrier(host: &mut dyn HostApi) -> Option<String> {
     if let Some(name) = ordinary.map(|own| own.name.clone()) {
         // Always refused, as a block cannot hold itself, but an open block
         // editor is refused first and with other words.
-        let entity = EntityType::Insert(Insert::new(&name, Vector3::ZERO));
+        let entity = EntityType::Insert(Box::new(Insert::new(&name, Vector3::ZERO)));
         let probe = host.table_operation(Op::BlockEntityAdd { block: name, entity });
         if probe.is_err_and(|error| error.contains("block editor")) {
             return Some(t!("Close the block editor first.").into_owned());
@@ -1130,7 +1130,7 @@ impl Writer<'_> {
         self.ensure_layer()?;
         let (new, values): (Vec<_>, Vec<_>) = batch.new.into_iter().unzip();
         if !new.is_empty() {
-            let made = self.host.add_entities(new.into_iter().map(EntityType::Insert).collect());
+            let made = self.host.add_entities(new.into_iter().map(|own| EntityType::Insert(Box::new(own))).collect());
             added.extend(made.iter().filter(|own| !own.is_null()));
             if added.len() < values.len() {
                 return Err(refused(t!("an object cannot be added")));
